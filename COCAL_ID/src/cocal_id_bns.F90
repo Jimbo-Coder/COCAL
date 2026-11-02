@@ -134,7 +134,7 @@ subroutine COCAL_ID_read_bns(dir)
   call read_id_type(dir//"/rnspar_mpt1.dat", bns_id_type)
   call read_id_type(dir//"/rnspar_mpt2.dat", id_type_p2)
   if (id_type_p2 /= bns_id_type) &
-    call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BNS: both star patches must use the same CO/IR/SP data format.")
+    call CCTK_WARN(CCTK_WARN_ABORT, "BNS: both star patches must use the same CO/IR/SP data format.")
   select case (bns_id_type)
   case ("CO")
     nmatter = 1
@@ -143,7 +143,7 @@ subroutine COCAL_ID_read_bns(dir)
   case ("SP")
     nmatter = 7
   case default
-    call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BNS: unsupported fluid data type.")
+    call CCTK_WARN(CCTK_WARN_ABORT, "BNS: unsupported fluid data type.")
   end select
   bns_xunit = COCAL_ID_bns_xunit == 1
   bns_ecc_velx = COCAL_ID_ecc_cor_velx
@@ -155,7 +155,7 @@ subroutine COCAL_ID_read_bns(dir)
     inquire(file=dir//'/bnsgrids_3D_mpt'//patch//'.las', exist=exported_grids(impt))
   end do
   if (any(exported_grids) .and. .not. all(exported_grids)) &
-    call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BNS: supply exported grids for all three patches, or none for legacy data.")
+    call CCTK_WARN(CCTK_WARN_ABORT, "BNS: supply exported grids for all three patches, or none for legacy data.")
   igrid = 4     ! Legacy grids only (rg(nrf) = 1); exported grids take precedence.
 
   ! COCAL's parameters for each patch.
@@ -201,7 +201,7 @@ subroutine COCAL_ID_read_bns(dir)
       dis_cm = dis
     else if (impt == 2 .and. abs(dis - dis_cm) > 1.0d-8*max(1.0d0, abs(dis_cm))) then
       write(msg, '(a,es20.12,a,es20.12)') &
-        'COCAL_ID BNS: patches disagree on the distance from their shared midpoint: mpt1=', dis_cm, '; mpt2=', dis
+        'BNS: patches disagree on the distance from their shared midpoint: mpt1=', dis_cm, '; mpt2=', dis
       call CCTK_WARN(CCTK_WARN_ABORT, trim(msg))
     end if
     call read_patch(impt)
@@ -219,25 +219,25 @@ subroutine COCAL_ID_read_bns(dir)
       call COCAL_ID_node_bcast(p%confpow)
       call COCAL_ID_node_bcast(rs_max(impt))
       if (.not. all(ieee_is_finite([p%radi, p%ome, p%ber, p%xcm, p%zcm]))) &
-        call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BNS: non-finite fluid constants.")
-      if (p%radi <= 0.0d0) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BNS: radi must be positive.")
+        call CCTK_WARN(CCTK_WARN_ABORT, "BNS: non-finite fluid constants.")
+      if (p%radi <= 0.0d0) call CCTK_WARN(CCTK_WARN_ABORT, "BNS: radi must be positive.")
       call set_orbital_direction(p)
     end associate
   end do
   ! radi is a shared length unit, not the individual stellar radius. Allow iteration/print noise.
   if (abs(bns_stars(1)%radi - bns_stars(2)%radi) > radi_tol*max(bns_stars(1)%radi, bns_stars(2)%radi)) &
-    call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BNS: unequal radi normalizations are not supported by this coordinate map.")
+    call CCTK_WARN(CCTK_WARN_ABORT, "BNS: unequal radi normalizations are not supported by this coordinate map.")
   cocal_radi = bns_stars(1)%radi
 
   star_extent = max(rs_max(1)*cocal_matter%patch(1)%rg(cocal_matter%patch(1)%nr), &
                     rs_max(2)*cocal_matter%patch(2)%rg(cocal_matter%patch(2)%nr))
   call COCAL_ID_domain_prepare(cocal_metric, ok, star_extent)
   if (ok) call COCAL_ID_domain_prepare(cocal_matter, ok, 0.0d0)
-  if (.not. ok) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BNS: the exported grids must have increasing radii and uniform angles.")
+  if (.not. ok) call CCTK_WARN(CCTK_WARN_ABORT, "BNS: the exported grids must have increasing radii and uniform angles.")
   if (COCAL_ID_verbose == 1) then
     do impt = 1, 2
       associate(p => bns_stars(impt))
-        write(msg, '(a,i1,a,5es20.12)') 'COCAL_ID BNS star ', impt, ' ome, ber, radi, xcm, zcm: ', &
+        write(msg, '(a,i1,a,5es20.12)') 'BNS star ', impt, ' ome, ber, radi, xcm, zcm: ', &
           p%ome, p%ber, p%radi, p%xcm, p%zcm
       end associate
       call CCTK_INFO(trim(msg))
@@ -278,7 +278,7 @@ contains
         if (impt == 2 .and. nmatter > 4) p%flip_indices = [BNS_DVEP, BNS_DVEP + 1, BNS_W, BNS_W + 1]
       end associate
       if (ntf /= ntg .or. npf /= npg) &
-        call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BNS: fluid and gravitational angular grids must match.")
+        call CCTK_WARN(CCTK_WARN_ABORT, "BNS: fluid and gravitational angular grids must match.")
     end if
     if (.not. leader) return
 
@@ -335,7 +335,7 @@ contains
     if (p%zcm == 0.0d0) return
     norm = norm2([dis_cm + p%xcm, p%zcm])
     if (.not. ieee_is_finite(norm) .or. norm <= 0.0d0) &
-      call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BNS: invalid orbital-axis normalization.")
+      call CCTK_WARN(CCTK_WARN_ABORT, "BNS: invalid orbital-axis normalization.")
     p%orbital_cos = (dis_cm + p%xcm)/norm
     p%orbital_sin = p%zcm/norm
   end subroutine set_orbital_direction

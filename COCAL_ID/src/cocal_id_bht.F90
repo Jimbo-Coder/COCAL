@@ -33,8 +33,8 @@ subroutine COCAL_ID_read_bht(dir)
   cocal_dir = dir
   call read_parameter_cactus(cocal_dir)
   call COCAL_ID_read_bht_parameter_cactus(cocal_dir)
-  if (mass_bh <= 0.0d0) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BHT: mass_bh must be positive.")
-  if (abs(spin_bh) > mass_bh) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BHT: abs(spin_bh) exceeds mass_bh.")
+  if (mass_bh <= 0.0d0) call CCTK_WARN(CCTK_WARN_ABORT, "BHT: mass_bh must be positive.")
+  if (abs(spin_bh) > mass_bh) call CCTK_WARN(CCTK_WARN_ABORT, "BHT: abs(spin_bh) exceeds mass_bh.")
   call COCAL_ID_calc_bht_excision_radius
   if (cocal_tabulated_eos) then
     call COCAL_ID_teos_initialize_cactus(cocal_dir)
@@ -63,24 +63,24 @@ subroutine COCAL_ID_read_bht(dir)
     end associate
   end if
   call COCAL_ID_node_bcast(radi)
-  if (.not. radi > 0.0d0) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BHT: radi must be positive.")
+  if (.not. radi > 0.0d0) call CCTK_WARN(CCTK_WARN_ABORT, "BHT: radi must be positive.")
   cocal_radi = radi
 
   call COCAL_ID_domain_prepare(cocal_metric, ok, 0.0d0)
   if (ok) call COCAL_ID_domain_prepare(cocal_matter, ok, 0.0d0)
-  if (.not. ok) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BHT: the exported grids must have increasing radii and uniform angles.")
+  if (.not. ok) call CCTK_WARN(CCTK_WARN_ABORT, "BHT: the exported grids must have increasing radii and uniform angles.")
 
   ! The hole is filled inside 0.99 of the Kerr horizon radius.
   cocal_fill_holes = .true.
   r_eh = mass_bh + sqrt(max(mass_bh**2 - spin_bh**2, 0.0d0))
   call COCAL_ID_holes_add(1, [0.0d0, 0.0d0, 0.0d0], [0.0d0, 0.0d0, 0.0d0], .false., 0.99d0*r_eh)
   call COCAL_ID_holes_extrapolate_centre(1, ok)
-  if (.not. ok) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BHT: cannot sample the fill centre.")
+  if (.not. ok) call CCTK_WARN(CCTK_WARN_ABORT, "BHT: cannot sample the fill centre.")
   associate(h => cocal_holes(1))
-    if (h%rh <= rg(0)) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BHT: the fill radius must exceed the excision radius.")
-    if (h%dr <= 0.0d0) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID BHT: the fill sample spacing must be positive.")
+    if (h%rh <= rg(0)) call CCTK_WARN(CCTK_WARN_ABORT, "BHT: the fill radius must exceed the excision radius.")
+    if (h%dr <= 0.0d0) call CCTK_WARN(CCTK_WARN_ABORT, "BHT: the fill sample spacing must be positive.")
     if (COCAL_ID_verbose == 1) then
-      write(msg, '(a,1p,4e20.12)') "COCAL_ID BHT radii (COCAL units) excision, fill, horizon, ring: ", &
+      write(msg, '(a,1p,4e20.12)') "BHT radii (COCAL units) excision, fill, horizon, ring: ", &
         rg(0), h%rh, r_eh, abs(spin_bh)
       call CCTK_INFO(trim(msg))
     end if

@@ -42,7 +42,7 @@ contains
     integer, intent(in) :: ios
     character(*), intent(in) :: path
     read_ok = ios == 0
-    if (.not. read_ok) write(bbh_error, '(a,a,a,i0,a)') 'COCAL_ID BBH: cannot read ', trim(path), &
+    if (.not. read_ok) write(bbh_error, '(a,a,a,i0,a)') 'BBH: cannot read ', trim(path), &
       ' (iostat=', ios, '): invalid or incomplete export'
   end function read_ok
 
@@ -60,12 +60,12 @@ contains
     logical :: disk_exists, leader
     ok = .false.
     if (with_disk .and. cocal_tabulated_eos) then
-      call fail('COCAL_ID BBHT: the disk has a single-Gamma polytrope, not a tabulated EOS'); return
+      call fail('BBHT: the disk has a single-Gamma polytrope, not a tabulated EOS'); return
     end if
     inquire(file=trim(dir_path)//'/disk_state.las', exist=disk_exists)
     if (disk_exists .neqv. with_disk) then
-      if (disk_exists) call fail('COCAL_ID BBH: these are BBHT data (disk_state.las); use CocalBBHT')
-      if (.not. disk_exists) call fail('COCAL_ID BBHT: no disk_state.las')
+      if (disk_exists) call fail('BBH: these are BBHT data (disk_state.las); use CocalBBHT')
+      if (.not. disk_exists) call fail('BBHT: no disk_state.las')
       return
     end if
     ! Every rank reads the (small) grids and excision indices; the fields are
@@ -79,7 +79,7 @@ contains
       read(u, *, iostat=ios) nr, nt, np
       if (.not. read_ok(ios, path)) return
       if (nr < 3 .or. nt < 4 .or. np < 4 .or. mod(np, 4) /= 0) then
-        call fail('COCAL_ID BBH: need four radial nodes and full angular grids'); return
+        call fail('BBH: need four radial nodes and full angular grids'); return
       end if
       allocate(rg(0:nr), thg(0:nt), phig(0:np))
       do ir = 0, nr
@@ -100,15 +100,15 @@ contains
         deallocate(rg, thg, phig)
         if (.not. all(ieee_is_finite(p%rg)) .or. .not. all(ieee_is_finite(p%thg)) .or. &
             .not. all(ieee_is_finite(p%phig))) then
-          call fail('COCAL_ID BBH: nonfinite grid'); return
+          call fail('BBH: nonfinite grid'); return
         end if
         if (any(p%rg(1:) <= p%rg(:nr-1)) .or. any(p%thg(1:) <= p%thg(:nt-1)) .or. &
             any(p%phig(1:) <= p%phig(:np-1))) then
-          call fail('COCAL_ID BBH: nonmonotone grid'); return
+          call fail('BBH: nonmonotone grid'); return
         end if
         if (p%rg(0) < 0 .or. abs(p%thg(0)) > 1d-10 .or. abs(p%thg(nt)-pi) > 1d-10 .or. &
             abs(p%phig(0)) > 1d-10 .or. abs(p%phig(np)-2*pi) > 1d-10) then
-          call fail('COCAL_ID BBH: unsupported angular domain'); return
+          call fail('BBH: unsupported angular domain'); return
         end if
         path = trim(dir_path)//'/bin_ex_par_mpt'//npatch//'.dat'
         open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
@@ -117,7 +117,7 @@ contains
         if (.not. read_ok(ios, path)) return
         close(u)
         if (ex_nr < 0 .or. ex_nr > nr .or. ex_dis < 0 .or. ex_nr+ex_dis > nr) then
-          call fail('COCAL_ID BBH: invalid companion-excision indices'); return
+          call fail('BBH: invalid companion-excision indices'); return
         end if
         if (m <= 2 .and. ex_nr > 0) p%ex_radius = p%rg(ex_nr)
         p%positive_indices = [M_PSI, M_ALP]
@@ -145,27 +145,27 @@ contains
     end do
     ok = status == 1
     if (.not. ok) then
-      if (.not. leader) call fail('COCAL_ID BBH: the node leader could not read the export')
+      if (.not. leader) call fail('BBH: the node leader could not read the export')
       return
     end if
     ! constants(:,m) = dis, rgin, sepa of patch m.
     ok = .false.
     if (.not. all(ieee_is_finite(constants))) then
-      call fail('COCAL_ID BBH: nonfinite constants'); return
+      call fail('BBH: nonfinite constants'); return
     end if
     do m = 1, 2
       if (constants(2, m) <= 0 .or. constants(1, m) <= 0 .or. &
           abs(constants(2, m)-cocal_metric%patch(m)%rg(0)) > 1d-10) then
-        call fail('COCAL_ID BBH: inconsistent patch geometry'); return
+        call fail('BBH: inconsistent patch geometry'); return
       end if
       cocal_metric%patch(m)%dis = constants(1, m)
     end do
     if (abs(constants(3, 1)-constants(3, 2)) > 1d-10 .or. &
         abs(constants(1, 1)+constants(1, 2)-constants(3, 1)) > 1d-10) then
-      call fail('COCAL_ID BBH: inconsistent centers'); return
+      call fail('BBH: inconsistent centers'); return
     end if
     if (constants(2, 1)+constants(2, 2) >= constants(3, 1)) then
-      call fail('COCAL_ID BBH: overlapping BH excisions'); return
+      call fail('BBH: overlapping BH excisions'); return
     end if
     ! Same interior/outer patch split used by COCAL_ID's BNS reader.
     associate(p1 => cocal_metric%patch(1), p2 => cocal_metric%patch(2))
@@ -173,7 +173,7 @@ contains
     end associate
     call COCAL_ID_domain_prepare(cocal_metric, ok, 0.0d0)
     if (.not. ok) then
-      call fail('COCAL_ID BBH: the exported grids must have increasing radii and uniform angles'); return
+      call fail('BBH: the exported grids must have increasing radii and uniform angles'); return
     end if
     ! Each hole is the excision of its own patch, filled from that patch.
     cocal_fill_holes = fill_interior
@@ -183,7 +183,7 @@ contains
       do m = 1, 2
         call COCAL_ID_holes_extrapolate_centre(m, ok)
         if (.not. ok) then
-          call fail('COCAL_ID BBH: cannot sample automatic fill center'); return
+          call fail('BBH: cannot sample automatic fill center'); return
         end if
       end do
     end if
@@ -210,7 +210,7 @@ contains
       read(u, *, iostat=ios) nr, nt, np
       if (.not. read_ok(ios, path)) return
       if (nr /= p%nr .or. nt /= p%nt .or. np /= p%np) then
-        call fail('COCAL_ID BBH: field/grid shape mismatch'); return
+        call fail('BBH: field/grid shape mismatch'); return
       end if
       read(u, '(a)', iostat=ios) line
       if (.not. read_ok(ios, path)) return
@@ -248,7 +248,7 @@ contains
       read(u, *, iostat=ios) nr, nt, np
       if (.not. read_ok(ios, path)) return
       if (nr /= p%nr .or. nt /= p%nt .or. np /= p%np) then
-        call fail('COCAL_ID BBH: curvature/grid shape mismatch'); return
+        call fail('BBH: curvature/grid shape mismatch'); return
       end if
       do ip = 0, np
         do it = 0, nt
@@ -268,7 +268,7 @@ contains
             dist2 = p%rg(ir)**2+sepa**2-2*sepa*p%rg(ir)*sin(p%thg(it))*cos(p%phig(ip))
             if (m <= 2 .and. dist2 < p%ex_radius**2*(1-1d-12)) cycle
             if (.not. all(ieee_is_finite(p%raw(:, ir, it, ip)))) then
-              call fail('COCAL_ID BBH: nonfinite exterior field'); return
+              call fail('BBH: nonfinite exterior field'); return
             end if
           end do
         end do
@@ -302,7 +302,7 @@ contains
     call COCAL_ID_node_bcast(bbht_rin)
     ok = status == 1
     if (.not. ok) then
-      if (.not. COCAL_ID_node_leader()) call fail('COCAL_ID BBHT: the node leader could not read the disk')
+      if (.not. COCAL_ID_node_leader()) call fail('BBHT: the node leader could not read the disk')
       return
     end if
     call COCAL_ID_domain_prepare(cocal_matter, ok, 0.0d0)
@@ -331,23 +331,23 @@ contains
     read(u, iostat=ios) version, nr, nt, np
     if (.not. read_ok(ios, path)) return
     if (version /= 'BBHT_BHT_FLUID_V1') then
-      call fail('COCAL_ID BBHT: unsupported disk format'); return
+      call fail('BBHT: unsupported disk format'); return
     end if
     associate(p => cocal_metric%patch(3))
       if (nr /= p%nr .or. nt /= p%nt .or. np /= p%np) then
-        call fail('COCAL_ID BBHT: disk/patch-3 shape mismatch'); return
+        call fail('BBHT: disk/patch-3 shape mismatch'); return
       end if
       allocate(r(0:nr), theta(0:nt), phi(0:np))
       read(u, iostat=ios) r, theta, phi
       if (.not. read_ok(ios, path)) return
       if (.not. all(ieee_is_finite(r)) .or. .not. all(ieee_is_finite(theta)) .or. &
           .not. all(ieee_is_finite(phi))) then
-        call fail('COCAL_ID BBHT: nonfinite disk grid'); return
+        call fail('BBHT: nonfinite disk grid'); return
       end if
       if (any(abs(r-p%rg) > 64*epsilon(1d0)*max(1d0, abs(p%rg))) .or. &
           any(abs(theta-p%thg) > 64*epsilon(1d0)) .or. &
           any(abs(phi-p%phig) > 64*epsilon(1d0))) then
-        call fail('COCAL_ID BBHT: disk grid differs from patch 3'); return
+        call fail('BBHT: disk grid differs from patch 3'); return
       end if
       deallocate(r, theta, phi)
     end associate
@@ -355,10 +355,10 @@ contains
     read(u, iostat=ios) bbht_k, bbht_gamma, logk_rot, ber
     if (.not. read_ok(ios, path)) return
     if (.not. all(ieee_is_finite([bbht_k, bbht_gamma, logk_rot, ber]))) then
-      call fail('COCAL_ID BBHT: nonfinite EOS/rotation constants'); return
+      call fail('BBHT: nonfinite EOS/rotation constants'); return
     end if
     if (bbht_k <= 0 .or. bbht_gamma <= 1) then
-      call fail('COCAL_ID BBHT: invalid polytropic EOS'); return
+      call fail('BBHT: invalid polytropic EOS'); return
     end if
     associate(raw => cocal_matter%patch(1)%raw)
       rho(0:, 0:, 0:) => raw(BBHT_RHO, :, :, :); omega(0:, 0:, 0:) => raw(BBHT_OMEGA, :, :, :)
@@ -367,10 +367,10 @@ contains
     if (.not. read_ok(ios, path)) return
     close(u)
     if (.not. all(ieee_is_finite(rho)) .or. .not. all(ieee_is_finite(omega))) then
-      call fail('COCAL_ID BBHT: nonfinite fluid data'); return
+      call fail('BBHT: nonfinite fluid data'); return
     end if
     if (any(rho < 0)) then
-      call fail('COCAL_ID BBHT: negative density'); return
+      call fail('BBHT: negative density'); return
     end if
     ! V1 saves one Gamma. Explicitly reject a genuinely piecewise-Gamma EOS.
     path = trim(dir_path)//'/peos_parameter.dat'
@@ -379,7 +379,7 @@ contains
     read(u, '(8x,i5,es13.5)', iostat=ios) phase, rho_ref
     if (.not. read_ok(ios, path)) return
     if (phase < 0 .or. phase > 100) then
-      call fail('COCAL_ID BBHT: invalid EOS phase count'); return
+      call fail('BBHT: invalid EOS phase count'); return
     end if
     read(u, '(2es13.5)', iostat=ios) rho_ref, pre_ref
     if (.not. read_ok(ios, path)) return
@@ -387,12 +387,12 @@ contains
       read(u, '(2es13.5)', iostat=ios) rho_break, gamma_piece
       if (.not. read_ok(ios, path)) return
       if (.not. ieee_is_finite(gamma_piece)) then
-        call fail('COCAL_ID BBHT: nonfinite EOS Gamma'); return
+        call fail('BBHT: nonfinite EOS Gamma'); return
       end if
       ! peos_parameter.dat prints Gamma as es13.5 (six significant digits), so
       ! allow its rounding; a full-precision disk Gamma must still match.
       if (abs(gamma_piece-bbht_gamma) > 1d-5*abs(bbht_gamma)) then
-        call fail('COCAL_ID BBHT: V1 reader requires a single Gamma matching disk_state.las'); return
+        call fail('BBHT: V1 reader requires a single Gamma matching disk_state.las'); return
       end if
     end do
     close(u)
@@ -409,11 +409,11 @@ contains
     close(u)
     bbht_rin = disk_rin
     if (.not. all(ieee_is_finite([disk_rin, disk_rout]))) then
-      call fail('COCAL_ID BBHT: nonfinite disk edges'); return
+      call fail('BBHT: nonfinite disk edges'); return
     end if
     if (disk_rin < cocal_metric%patch(3)%rg(0) .or. disk_rout <= disk_rin .or. &
         disk_rout > cocal_metric%patch(3)%rg(nr)) then
-      call fail('COCAL_ID BBHT: unsupported disk edges'); return
+      call fail('BBHT: unsupported disk edges'); return
     end if
     ok = .true.
   end subroutine read_disk

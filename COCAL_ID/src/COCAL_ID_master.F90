@@ -5,6 +5,18 @@
 
 #define module_use use
 
+! Output of COCAL's own routines: through Cactus, progress only when verbose.
+module COCAL_ID_log
+  implicit none
+  logical :: cocal_verbose = .false.
+  character(1024) :: cocal_msg
+contains
+  subroutine COCAL_ID_info(msg)
+    character(*), intent(in) :: msg
+    if (cocal_verbose) call CCTK_INFO(trim(msg))
+  end subroutine COCAL_ID_info
+end module COCAL_ID_log
+
 ! COCAL's own routines (Cocal/), as exported by PCOCAL.
 #include "Cocal/phys_constant.f90"
 #include "Cocal/def_matter_parameter.f90"
@@ -111,18 +123,25 @@
 
 ! Read the ID once per MPI rank, collectively over each node.
 subroutine COCAL_ID_read_data(CCTK_ARGUMENTS)
+  use COCAL_ID_log, only : cocal_verbose, cocal_msg
   use COCAL_ID_state
   use COCAL_ID_bbh, only : bbh_error, COCAL_ID_read_bbh
   implicit none
   DECLARE_CCTK_ARGUMENTS
   DECLARE_CCTK_PARAMETERS
   DECLARE_CCTK_FUNCTIONS
-  character(400) :: dir, msg
-  integer :: dir_len
+  character(400) :: dir
+  character(40) :: id_kind
+  character(len(cocal_msg)) :: msg
+  integer :: dir_len, id_kind_len
   logical :: ok, three_patch
 
   if (cocal_kind /= 0) return
   call CCTK_FortranString(dir_len, COCAL_ID_PathToID, dir)
+  cocal_verbose = COCAL_ID_verbose == 1
+  call CCTK_FortranString(id_kind_len, initial_data, id_kind)
+  write(msg, '(4a)') 'Executing the ', id_kind(1:id_kind_len), ' reader on ', dir(1:dir_len)
+  call CCTK_INFO(trim(msg))
   cocal_tabulated_eos = COCAL_ID_read_tabulated_eos == 1
   if (CCTK_EQUALS(initial_data, "CocalRNS")) then
     cocal_kind = COCAL_RNS
@@ -139,19 +158,21 @@ subroutine COCAL_ID_read_data(CCTK_ARGUMENTS)
     if (.not. ok) call CCTK_WARN(CCTK_WARN_ABORT, trim(bbh_error))
   end if
 
+  if (cocal_verbose) then
+    write(msg, '(a,es20.12)') 'COCAL length unit radi = ', cocal_radi
+    call CCTK_INFO(trim(msg))
+  end if
+
   ! Patch blend zones of a binary's metric.
   three_patch = cocal_metric%npatches == 3
   if (three_patch .and. (cocal_metric%slab_halfwidth == 0 .or. cocal_metric%shell_hi == cocal_metric%shell_lo)) &
-    call CCTK_WARN(CCTK_WARN_ALERT, "COCAL_ID: no usable patch overlap; using a hard patch switch there.")
+    call CCTK_WARN(CCTK_WARN_ALERT, "No usable patch overlap; using a hard patch switch there.")
   if (three_patch .and. COCAL_ID_verbose == 1) then
-    write(msg, '(a,es12.4,a,2es12.4,a)') 'COCAL_ID patch blend: midplane |x-mid| <', cocal_metric%slab_halfwidth, &
+    write(msg, '(a,es12.4,a,2es12.4,a)') 'Patch blend: midplane |x-mid| <', cocal_metric%slab_halfwidth, &
       ', outer shell', cocal_metric%shell_lo, cocal_metric%shell_hi, ' (COCAL units)'
     call CCTK_INFO(trim(msg))
   end if
-  if (COCAL_ID_verbose == 1) then
-    write(msg, '(a,es20.12)') 'COCAL_ID: read the COCAL data; radi = ', cocal_radi
-    call CCTK_INFO(trim(msg))
-  end if
+  call CCTK_INFO("Finished the " // id_kind(1:id_kind_len) // " reader")
 end subroutine COCAL_ID_read_data
 
 ! The grid loop.

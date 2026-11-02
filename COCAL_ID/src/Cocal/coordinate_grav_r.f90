@@ -13,6 +13,7 @@ subroutine grid_r
 ! --- Set up of meshes  ---  ( r(1) = dr ( not the center ) )
 !
 
+use COCAL_ID_log
 implicit none
   real(long)  ::  drdr, drdrinv
   real(long) :: ratrr  ! ratio between subsequent step outside rgmid (or rather nrgin). \delta_{j+1} = k \delta_{j}
@@ -93,9 +94,6 @@ do itry = 0, 3
   if (rgin.lt.1.0d0) rdetf =  rg(nrf) - 1.0d0
   IF(dabs(rdet)< 1.e-10) exit
   IF(dabs(rdet)>=1.e-10)then
-    WRITE(6,*) ' bad coordinate itry =', itry
-    WRITE(6,*) ' bad coordinate GR ', rdet, ratrr
-    WRITE(6,*) ' bad coordinate FLUID ', rdetf, ratrf
     if (itry.eq.3) STOP
   END IF
 end do
@@ -106,6 +104,7 @@ subroutine grid_r_bhex(char_bh)
 ! --- Set up of meshes  ---  ( r(1) = dr ( not the center ) )
 !
 
+use COCAL_ID_log
 use COCAL_ID_def_bh_parameter, only : mass_pBH
 implicit none
   real(long)  ::  drdr, drdrinv
@@ -185,15 +184,9 @@ do itry = 0, 3
   rdetf = 0.0d0
   if (rgin.lt.1.0d0) rdetf =  rg(nrf) - 1.0d0
   IF(dabs(rdet)< 2.e-14) then
-    WRITE(6,*) 'good coordinate itry =', itry
-    WRITE(6,*) 'good coordinate GR ', rdet, ratrr
-    WRITE(6,*) 'good coordinate FLUID ', rdetf, ratrf
     exit
   end if
   IF(dabs(rdet)>=2.e-14)then
-    WRITE(6,*) ' bad coordinate itry =', itry
-    WRITE(6,*) ' bad coordinate GR ', rdet, ratrr
-    WRITE(6,*) ' bad coordinate FLUID ', rdetf, ratrf
     if (itry.eq.3) STOP
   END IF
 !
@@ -281,15 +274,9 @@ do itry = 0, 3
   rdetf = 0.0d0
   if (rgin.lt.1.0d0) rdetf =  rg(nrf) - 1.0d0
   IF(dabs(rdet)< tolerant_val) then
-    WRITE(6,*) 'good coordinate itry =', itry
-    WRITE(6,*) 'good coordinate GR ', rdet, ratrr
-    WRITE(6,*) 'good coordinate FLUID ', rdetf, ratrf
     exit
   end if
   IF(dabs(rdet)>=tolerant_val)then
-    WRITE(6,*) ' bad coordinate itry =', itry
-    WRITE(6,*) ' bad coordinate GR ', rdet, ratrr
-    WRITE(6,*) ' bad coordinate FLUID ', rdetf, ratrf
     if (itry.eq.3) STOP
   END IF
 end do
@@ -305,6 +292,7 @@ end subroutine grid_r_bhex
 subroutine grid_r_bns
 
 
+use COCAL_ID_log
 implicit none
   real(long)  ::  drdr, drdrinv
   real(long) :: ratrr  ! ratio between subsequent step outside rgmid (or rather nrgin). \delta_{j+1} = k \delta_{j}
@@ -328,7 +316,6 @@ implicit none
 ! for mpt3 we have only the above lines i.e.  r<rgmid
 !
   if (rgin==0.0d0) then
-    write(6,*) "REGION S, I, II, III:"
 !
     drdr = r_surf/dble(nrf)
     drdrinv = 1.0d0/drdr
@@ -344,8 +331,7 @@ implicit none
 
     if(r_surf<1.0d0) then
       if(nrf==nrg_1) then
-        write(6,*) "nrf==nrg_1 but r_surf<1.0...exiting"
-        stop
+        call CCTK_WARN(CCTK_WARN_ABORT, "nrf==nrg_1 but r_surf<1.0")
       end if
       do itry = 0, 1
         if (itry.eq.0) ratrr = 2.0e-01 ! good for finer grid
@@ -365,7 +351,6 @@ implicit none
 !
           IF (abs(error)<=1.d-14) EXIT
         END DO
-        write(6,*) 'region I: ratrr=', ratrr
 !
 !       r-coordinate. interval dr
         do ir = nrf+1, nrg_1
@@ -384,23 +369,15 @@ implicit none
         if (rgin.lt.1.0d0) rdet1 =  rg(nrg_1) - 1.0d0
         if (rgin.lt.1.0d0) rdetf =  rg(nrf) - r_surf
         IF(dabs(rdet)< 1.e-10) then
-          WRITE(6,*) 'good coordinate itry =', itry
-          WRITE(6,*) 'good coordinate GR : rdet1, rdet, ratrr ', rdet1, rdet, ratrr
-          WRITE(6,*) 'good coordinate FLUID : rdetf', rdetf
           exit
         end if
         IF(dabs(rdet)>=1.e-10)then
-          WRITE(6,*) ' bad coordinate itry =', itry
-          WRITE(6,*) ' bad coordinate GR : rdet1, rdet, ratrr ', rdet1, rdet, ratrr
-          WRITE(6,*) ' bad coordinate FLUID : rdetf ', rdetf
           if (itry.eq.1) STOP
         END IF
       end do
     else
-      write(6,*) "Region S = Region I"
       if(nrf.ne.nrg_1)  then
-        write(6,*) "nrf is not equal to nrg_1, but r_surf=1...exiting"
-        stop
+        call CCTK_WARN(CCTK_WARN_ABORT, "nrf is not equal to nrg_1, but r_surf=1")
       end if
     end if                   !  r_surf < 1.0
 !
@@ -423,7 +400,6 @@ implicit none
       IF (abs(error)<=1.d-14) EXIT
     END DO
 
-    write(6,*) 'region III: ratrr=', ratrr, "    dr1=", drdr, "    dr(nrf)=", drg(nrf)
 
 !   r-coordinate. interval dr:   drg(nrgin+1)= k drdr
     drg(nrgin+1)    = ratrr*drdr
@@ -438,7 +414,6 @@ implicit none
     DO ir = 1, nrgin+nr3
       rg(ir) = rg(ir-1) + drg(ir)
     end do
-    write(6,*)  "rg(nrgin+nr3)=", rg(nrgin+nr3), "      4rgmid=", 4.0d0*rgmid
   end if                         !  rgin==0
 !
 !  Now for r > 3rgmid if mpt1,2
@@ -471,7 +446,6 @@ do itry = 0, 3
     IF (abs(error)<=1.d-14) EXIT
   END DO
 
-  write(6,*) 'region IV: ratrr=', ratrr
 
 ! r-coordinate. interval dr
   nr_count = nrgin+1
@@ -501,15 +475,9 @@ do itry = 0, 3
   if (rgin.lt.1.0d0) rdet1 =  rg(nrg_1) - 1.0d0
   if (rgin.lt.1.0d0) rdetf =  rg(nrf) - r_surf
   IF(dabs(rdet)< 1.e-10) then
-    WRITE(6,*) 'good coordinate itry =', itry
-    WRITE(6,*) 'good coordinate GR : rdet1, rdet, ratrr ', rdet1, rdet, ratrr
-    WRITE(6,*) 'good coordinate FLUID : rdetf ', rdetf
     exit
   end if
   IF(dabs(rdet)>=1.e-10)then
-    WRITE(6,*) ' bad coordinate itry =', itry
-    WRITE(6,*) ' bad coordinate GR : rdet1, rdet, ratrr', rdet1, rdet, ratrr
-    WRITE(6,*) ' bad coordinate FLUID : rdetf ', rdetf
     if (itry.eq.3) STOP
   END IF
 end do
@@ -520,6 +488,7 @@ end subroutine grid_r_bns
 subroutine grid_r_bns_const
 
 
+use COCAL_ID_log
 implicit none
   real(long)  ::  drdr, drdrinv
   real(long) :: ratrr  ! ratio between subsequent step outside rgmid (or rather nrgin). \delta_{j+1} = k \delta_{j}
@@ -533,7 +502,8 @@ implicit none
 
 !
   if (r_surf .ne. 1.0) then
-    write(6,*) "r_surf is not equal to 1.0....resetting r_surf=1"
+    write(cocal_msg,*) "r_surf is not equal to 1.0....resetting r_surf=1"
+    call CCTK_WARN(CCTK_WARN_ALERT, trim(cocal_msg))
     r_surf = 1.0
   end if
 !
@@ -559,8 +529,7 @@ implicit none
     nrout = nrg - nrconst
 !
     if (rgmid>3.0)  then
-      write(6,*) "rgmid must be less than 3.0....exiting"
-      stop
+      call CCTK_WARN(CCTK_WARN_ABORT, "rgmid must be less than 3.0")
     end if
 
 !   r-coordinate. interval dr
@@ -606,7 +575,6 @@ do itry = 0, 3
     IF (abs(error)<=1.d-14) EXIT
   END DO
 
-  write(6,*) 'region II: ratrr=', ratrr
 
 ! r-coordinate. interval dr
   nr_count = nrgin+1
@@ -635,22 +603,12 @@ do itry = 0, 3
   rdetf = 0.0d0
   if (rgin.lt.1.0d0) rdetf =  rg(nrf) - 1.0d0
   IF(rdet< 1.e-10) then
-    WRITE(6,*) 'good coordinate itry =', itry
-    WRITE(6,*) 'good coordinate GR : rdet, ratrr ', rdet, ratrr
-    WRITE(6,*) 'good coordinate FLUID : rdetf, ratrf', rdetf, ratrf
     if (rg(0)==0.0) then
-      write(6,*) "Number of constant intervals, dr, N*dr :", nrconst, drdr, nrconst*drdr
-      write(6,*) "Number of non-constant intervals, rgout:", nrg - nrconst, rgout
     else
-      write(6,*) "Number of constant intervals, dr, N*dr :", nrgin, drdr, nrgin*drdr 
-      write(6,*) "Number of non-constant intervals, rgout:", nrg - nrgin, rgout
     end if
     exit
   end if
   IF(rdet>=1.e-10)then
-    WRITE(6,*) ' bad coordinate itry =', itry
-    WRITE(6,*) ' bad coordinate GR : rdet, ratrr', rdet, ratrr
-    WRITE(6,*) ' bad coordinate FLUID : rdetf, ratrf', rdetf, ratrf
     if (itry.eq.3) STOP
   END IF
 end do
@@ -661,6 +619,7 @@ end subroutine grid_r_bns_const
 subroutine grid_r_bqs
 
 
+use COCAL_ID_log
 implicit none
   real(long)  ::  drdr, drdrinv
   real(long) :: ratrr  ! ratio between subsequent step outside rgmid (or rather nrgin). \delta_{j+1} = k \delta_{j}
@@ -675,7 +634,8 @@ implicit none
 
 !
   if (r_surf .ne. 1.0) then
-    write(6,*) "r_surf is not equal to 1.0  ", r_surf, "....resetting r_surf=1"
+    write(cocal_msg,*) "r_surf is not equal to 1.0  ", r_surf, "....resetting r_surf=1"
+    call CCTK_WARN(CCTK_WARN_ALERT, trim(cocal_msg))
     r_surf = 1.0
   end if
 !
@@ -708,7 +668,6 @@ implicit none
         IF (abs(error)<=1.d-14) EXIT
       END DO
     
-      write(6,*) 'region II: ratrr=', ratrr
     
     ! r-coordinate. interval dr
       nr_count = nrgin+1
@@ -735,15 +694,9 @@ implicit none
       rdet  = dabs(rg(nrg) - rgout)/rgout
       rdetf = 0.0d0
       IF(rdet< 1.e-10) then
-        WRITE(6,*) 'good coordinate itry =', itry
-        WRITE(6,*) 'good coordinate GR : rdet, ratrr ', rdet, ratrr
-        WRITE(6,*) 'good coordinate FLUID : rdetf, ratrf', rdetf, ratrf
         exit
       end if
       IF(rdet>=1.e-10)then
-        WRITE(6,*) ' bad coordinate itry =', itry
-        WRITE(6,*) ' bad coordinate GR : rdet, ratrr', rdet, ratrr
-        WRITE(6,*) ' bad coordinate FLUID : rdetf, ratrf', rdetf, ratrf
         if (itry.eq.3) STOP
       END IF
     end do
@@ -798,7 +751,6 @@ implicit none
       rg(ir) = rg(ir-1) + drg(ir)
 !      write(6,*) "BBBBB", ir, rg(ir), drg(ir)
     end do
-    write(6,*) "@@@@@ nrgin = ", nrgin, "   and rg(nrgin) = ", rg(nrgin)
 !
     do itry = 0, 3
       if (itry.eq.0) ratrr = 2.0e-01 ! good for finer grid
@@ -821,7 +773,6 @@ implicit none
         IF (abs(error)<=1.d-14) EXIT
       END DO
     
-      write(6,*) 'region II: ratrr=', ratrr
     
     ! r-coordinate. interval dr
       nr_count = nr2+1
@@ -849,15 +800,9 @@ implicit none
       rdetf = 0.0d0
       if (rgin.lt.1.0d0) rdetf =  rg(nrf) - 1.0d0
       IF(rdet< 1.e-10) then
-        WRITE(6,*) 'good coordinate itry =', itry
-        WRITE(6,*) 'good coordinate GR : rdet, ratrr ', rdet, ratrr
-        WRITE(6,*) 'good coordinate FLUID : rdetf, ratrf', rdetf, ratrf
         exit
       end if
       IF(rdet>=1.e-10)then
-        WRITE(6,*) ' bad coordinate itry =', itry
-        WRITE(6,*) ' bad coordinate GR : rdet, ratrr', rdet, ratrr
-        WRITE(6,*) ' bad coordinate FLUID : rdetf, ratrf', rdetf, ratrf
         if (itry.eq.3) STOP
       END IF
     end do
@@ -869,6 +814,7 @@ end subroutine grid_r_bqs
 !
 subroutine grid_r_bht(char_bh)
 
+use COCAL_ID_log
 use COCAL_ID_def_bh_parameter, only : mass_pBH
 use COCAL_ID_def_bh_parameter, only : mass_bh, spin_bh 
 implicit none
@@ -972,17 +918,9 @@ implicit none
     rdet  = (rg(nrf) - rgmid)
     rdetf = 0.0d0
     IF(dabs(rdet)< 2.e-14) then
-      WRITE(6,*) 'good coordinate until rg(nrf)=', rg(nrf)
-      WRITE(6,*) 'good coordinate itry =', itry
-      WRITE(6,*) 'good coordinate GR ', rdet, ratrr
-      WRITE(6,*) 'good coordinate FLUID ', rdetf, ratrf
       exit
     end if
     IF(dabs(rdet)>=2.e-14)then
-      WRITE(6,*) ' bad coordinate until rg(nrf)=', rg(nrf)
-      WRITE(6,*) ' bad coordinate itry =', itry
-      WRITE(6,*) ' bad coordinate GR ', rdet, ratrr
-      WRITE(6,*) ' bad coordinate FLUID ', rdetf, ratrf
       if (itry.eq.3) STOP
     END IF
   end do
@@ -1058,17 +996,9 @@ implicit none
     rdetf = 0.0d0
     if (rgin.lt.1.0d0) rdetf =  rg(nrf) - rgmid
     IF(dabs(rdet)< tolerant_val) then
-      WRITE(6,*) 'good coordinate until rg(nrg)=', rg(nrg)
-      WRITE(6,*) 'good coordinate itry =', itry
-      WRITE(6,*) 'good coordinate GR ', rdet, ratrr
-      WRITE(6,*) 'good coordinate FLUID ', rdetf, ratrf
       exit
     end if
     IF(dabs(rdet)>=tolerant_val)then
-      WRITE(6,*) ' bad coordinate until rg(nrg)=', rg(nrg)
-      WRITE(6,*) ' bad coordinate itry =', itry
-      WRITE(6,*) ' bad coordinate GR ', rdet, ratrr
-      WRITE(6,*) ' bad coordinate FLUID ', rdetf, ratrf
       if (itry.eq.3) STOP
     END IF
   end do

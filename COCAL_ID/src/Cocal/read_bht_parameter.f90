@@ -1,6 +1,7 @@
 ! 
 subroutine COCAL_ID_read_bht_parameter_cactus(dir_path)
 
+use COCAL_ID_log
 use COCAL_ID_phys_constant, only : long, pi
 use COCAL_ID_grid_parameter, only : r_surf, num_sol_seq
 use COCAL_ID_def_bh_parameter
@@ -8,7 +9,6 @@ use COCAL_ID_def_bht_parameter
 implicit none
   character*400, intent(in) :: dir_path
 
-  write(6,*) "BHT directory path:", dir_path
 
   open(1,file=trim(dir_path)//'/'//'bhtpar.dat',status='old')
 !  read(1,'(i5,4x,a1,3i5)') nrg_1, sw_L1_iter, sw_sepa, sw_quant, sw_spin

@@ -1,5 +1,6 @@
 subroutine COCAL_ID_IO_input_matter_BHT_export(filenm,coc2cac_readformat, emdg, omeg, ome, ber, radi)
 
+use COCAL_ID_log
 use COCAL_ID_phys_constant, only : long
 implicit none
   integer :: ir, it, ip, nrtmp, nttmp, nptmp
@@ -7,7 +8,8 @@ implicit none
   real(8) :: ome, ber, radi, emdc
   character(len=*) :: filenm, coc2cac_readformat
 !
-  write(6,*) "Reading emdg, omeg..."   
+  write(cocal_msg,'(5a)') 'Reading emdg, omeg from ', trim(filenm(index(filenm, '/', back=.true.)+1:)), ' (', trim(coc2cac_readformat), ' format)'
+  call COCAL_ID_info(cocal_msg)
 ! --- Matter
   open(12,file=trim(filenm),status='old')
   read(12,'(5i5)')  nrtmp, nttmp, nptmp

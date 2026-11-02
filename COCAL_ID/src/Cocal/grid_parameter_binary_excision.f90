@@ -6,15 +6,21 @@ implicit none
 contains
 subroutine read_parameter_binary_excision
 
+use COCAL_ID_log
 use COCAL_ID_grid_parameter, only : nrf
 implicit none
   open(1,file='bin_ex_par.dat',status='old')
   read(1,'(2i5)') ex_nrg, ex_ndis
   close(1)
 !  if (nrf.ge.ex_nrg) stop ' nrf > ex_nrg '
-  if (nrf.ge.ex_nrg) write(6,*) '** Warning ** nrf > ex_nrg '
-  if (nrf.ge.ex_nrg) write(6,*) 'nrf = ', nrf, '  ex_nrg = ', ex_nrg
-  if (ex_nrg.eq.0)   write(6,*) ' No binary excision '
+  if (nrf.ge.ex_nrg) then
+    write(cocal_msg,'(a,i0)') 'Binary excision within the fluid grid, nrf >= ex_nrg = ', ex_nrg
+    call COCAL_ID_info(cocal_msg)
+  end if
+  if (ex_nrg.eq.0) then
+    write(cocal_msg,'(a)') 'No binary excision'
+    call COCAL_ID_info(cocal_msg)
+  end if
 end subroutine read_parameter_binary_excision
 !
 subroutine calc_parameter_binary_excision

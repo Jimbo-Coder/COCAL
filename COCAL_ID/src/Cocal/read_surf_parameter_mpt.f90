@@ -1,5 +1,6 @@
 subroutine COCAL_ID_read_surf_parameter_mpt(impt)
 
+use COCAL_ID_log
 use COCAL_ID_phys_constant, only : long
 use COCAL_ID_grid_parameter
 use COCAL_ID_def_matter_parameter, only : omespx, omespy, omespz
@@ -27,14 +28,16 @@ implicit none
       read(2,'(1p,1e23.15)') r_surf
       close(2)
     end if
-    write(6,*) "Patch:",impt," r_surf=", r_surf
-    write(6,*) "omespx,omespy,omespz=", omespx,omespy,omespz
+    write(cocal_msg,'(a,i0,a,es12.5,a,3es12.5,a)') 'Patch ', impt, ': r_surf =', r_surf, &
+      ', omesp = (', omespx, omespy, omespz, ')'
+    call COCAL_ID_info(cocal_msg)
   end if
 end subroutine COCAL_ID_read_surf_parameter_mpt
 
 
 subroutine COCAL_ID_read_surf_parameter_mpt_cactus(impt, dir_path)
 
+use COCAL_ID_log
 use COCAL_ID_phys_constant, only : long
 use COCAL_ID_grid_parameter
 use COCAL_ID_def_matter_parameter, only : omespx, omespy, omespz
@@ -63,8 +66,9 @@ implicit none
       read(2,'(1p,1e23.15)') r_surf
       close(2)
     end if
-    write(6,*) "Patch:",impt," r_surf=", r_surf
-    write(6,*) "omespx,omespy,omespz=", omespx,omespy,omespz
+    write(cocal_msg,'(a,i0,a,es12.5,a,3es12.5,a)') 'Patch ', impt, ': r_surf =', r_surf, &
+      ', omesp = (', omespx, omespy, omespz, ')'
+    call COCAL_ID_info(cocal_msg)
   end if
 end subroutine COCAL_ID_read_surf_parameter_mpt_cactus
 
