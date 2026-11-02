@@ -1,5 +1,6 @@
 subroutine COCAL_ID_coordinate_patch_kit_grav_grid_coc2cac_mpt(igrid,impt)
 
+use COCAL_ID_log
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use COCAL_ID_grid_parameter
 use COCAL_ID_coordinate_grav_r
@@ -47,7 +48,7 @@ implicit none
 contains
   subroutine invalid_grid(message)
     character(len=*), intent(in) :: message
-    write(*,'(a,i0,a)') 'COCAL_ID: BNS patch ', impt, ': '//message
-    error stop 'Invalid BNS grid'
+    write(cocal_msg,'(a,i0,a)') 'BNS patch ', impt, ': '//message
+    call CCTK_WARN(CCTK_WARN_ABORT, trim(cocal_msg))
   end subroutine invalid_grid
 end subroutine COCAL_ID_coordinate_patch_kit_grav_grid_coc2cac_mpt

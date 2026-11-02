@@ -139,7 +139,7 @@ subroutine COCAL_ID_read_rns(dir)
   call allocate_trig_grav_mphi
   call trig_grav_phi
   if (ntf /= ntg .or. npf /= npg) &
-    call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID RNS: fluid and gravitational angular grids must match.")
+    call CCTK_WARN(CCTK_WARN_ABORT, "RNS: fluid and gravitational angular grids must match.")
 
   nextra = 0
   if (mrns) then
@@ -183,10 +183,10 @@ subroutine COCAL_ID_read_rns(dir)
     end associate
   end if
   call COCAL_ID_node_bcast(radi)
-  if (.not. radi > 0.0d0) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID RNS: radi must be positive.")
+  if (.not. radi > 0.0d0) call CCTK_WARN(CCTK_WARN_ABORT, "RNS: radi must be positive.")
   cocal_radi = radi
 
   call COCAL_ID_domain_prepare(cocal_metric, ok, 0.0d0)
   if (ok) call COCAL_ID_domain_prepare(cocal_matter, ok, 0.0d0)
-  if (.not. ok) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID RNS: the exported grids must have increasing radii and uniform angles.")
+  if (.not. ok) call CCTK_WARN(CCTK_WARN_ABORT, "RNS: the exported grids must have increasing radii and uniform angles.")
 end subroutine COCAL_ID_read_rns

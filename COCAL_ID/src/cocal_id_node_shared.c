@@ -69,7 +69,7 @@ static int shared_windows_work(void)
   MPI_Comm_rank(node_comm, &rank);
   if (!all && rank == 0)
     CCTK_WARN(CCTK_WARN_ALERT,
-              "COCAL_ID: this MPI cannot create node-shared windows; using "
+              "This MPI cannot create node-shared windows; using "
               "private per-rank copies (more initial-data memory). See "
               "cocal_id_node_shared.c for known causes.");
   return all;
@@ -114,7 +114,7 @@ void *COCAL_ID_node_alloc(long n)
   void *ptr = NULL;
 
   if (nblocks == MAX_BLOCKS)
-    CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID: too many node-shared blocks.");
+    CCTK_WARN(CCTK_WARN_ABORT, "Too many node-shared blocks.");
 #ifdef HAVE_CAPABILITY_MPI
   if (sharing()) {
     MPI_Aint size = COCAL_ID_node_leader() ? (MPI_Aint)n * sizeof(double) : 0;
@@ -127,7 +127,7 @@ void *COCAL_ID_node_alloc(long n)
       int len;
       MPI_Error_string(err, msg, &len);
       CCTK_VWARN(CCTK_WARN_ABORT,
-                 "COCAL_ID: cannot allocate %.2f GB of node-shared memory "
+                 "Cannot allocate %.2f GB of node-shared memory "
                  "(%s). Set COCAL_ID::COCAL_ID_share_node_memory = no to use "
                  "private per-rank memory instead.",
                  (double)n * sizeof(double) / 1073741824.0, msg);
@@ -140,7 +140,7 @@ void *COCAL_ID_node_alloc(long n)
     ptr = malloc((size_t)n * sizeof(double));
   }
   if (ptr == NULL && n > 0)
-    CCTK_VWARN(CCTK_WARN_ABORT, "COCAL_ID: cannot allocate %.2f GB.",
+    CCTK_VWARN(CCTK_WARN_ABORT, "Cannot allocate %.2f GB.",
                (double)n * sizeof(double) / 1073741824.0);
   blocks[nblocks++] = ptr;
   return ptr;

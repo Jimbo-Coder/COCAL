@@ -1,5 +1,6 @@
 subroutine COCAL_ID_IO_input_CF_star_export(filenm,coc2cac_readformat,emd,rs,omef,ome,ber,radi)
 
+use COCAL_ID_log
 use COCAL_ID_phys_constant, only : long, nnrg, nntg, nnpg
 implicit none
   integer :: ir, it, ip, nrtmp, nttmp, nptmp
@@ -8,13 +9,11 @@ implicit none
   character(len=*) :: filenm,coc2cac_readformat
 !
 ! --- Matter
-    write(6,*) "Reading emd, rs, omef..."
-    if (coc2cac_readformat=="23.15") then
-       write(6,*) "23.15 Format"
-    else if (coc2cac_readformat=="20.12") then
-       write(6,*) "20.12 Format"
-    else
-       write(6,*) "Unknown Format"
+    write(cocal_msg,'(5a)') 'Reading emd, rs, omef from ', trim(filenm(index(filenm, '/', back=.true.)+1:)), ' (', trim(coc2cac_readformat), ' format)'
+    call COCAL_ID_info(cocal_msg)
+    if (coc2cac_readformat/="23.15" .and. coc2cac_readformat/="20.12") then
+       write(cocal_msg,'(2a)') 'Unknown COCAL export format ', trim(coc2cac_readformat)
+       call CCTK_WARN(CCTK_WARN_ABORT, trim(cocal_msg))
     end if
     open(12,file=trim(filenm),status='old')
     read(12,'(5i5)')  nrtmp, nttmp, nptmp

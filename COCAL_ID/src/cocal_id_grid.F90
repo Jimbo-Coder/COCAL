@@ -24,11 +24,11 @@ subroutine COCAL_ID_set_data(CCTK_ARGUMENTS)
   set_avec = CCTK_EQUALS(initial_Avec, "Cocal")
   set_aphi = CCTK_EQUALS(initial_Aphi, "Cocal")
   if (set_avec .neqv. set_aphi) &
-    call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID: initial_Avec and initial_Aphi must both be Cocal or neither.")
+    call CCTK_WARN(CCTK_WARN_ABORT, "initial_Avec and initial_Aphi must both be Cocal or neither.")
   if (set_avec .and. rns_em /= RNS_EM_POTENTIAL) &
-    call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID: Cocal Avec/Aphi need MRNS_WL data with COCAL_ID_read_magnetic_potential = yes.")
+    call CCTK_WARN(CCTK_WARN_ABORT, "Cocal Avec/Aphi need MRNS_WL data with COCAL_ID_read_magnetic_potential = yes.")
   if (set_bvec .and. rns_em /= RNS_EM_FARADAY) &
-    call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID: Cocal Bvec needs MRNS_WL data with COCAL_ID_read_magnetic_potential = no.")
+    call CCTK_WARN(CCTK_WARN_ABORT, "Cocal Bvec needs MRNS_WL data with COCAL_ID_read_magnetic_potential = no.")
   staggered = set_avec .and. COCAL_ID_offset_AvecAphi == 1
 
   failed = .false.
@@ -79,5 +79,5 @@ subroutine COCAL_ID_set_data(CCTK_ARGUMENTS)
   end do
   !$OMP end parallel do
   ! Invalid: non-finite, nonpositive psi or alpha, or v >= 1.
-  if (failed) call CCTK_WARN(CCTK_WARN_ABORT, "COCAL_ID: a Cactus point is outside the COCAL data or invalid there.")
+  if (failed) call CCTK_WARN(CCTK_WARN_ABORT, "A Cactus point is outside the COCAL data or invalid there.")
 end subroutine COCAL_ID_set_data

@@ -1,5 +1,6 @@
 subroutine COCAL_ID_IO_input_grav_export_Kij(filenm,kxx,kxy,kxz,kyy,kyz,kzz)
 
+use COCAL_ID_log
 use COCAL_ID_phys_constant, only : long
 implicit none
   integer :: irg, itg, ipg, nrtmp, nttmp, nptmp
@@ -7,7 +8,8 @@ implicit none
       &               kyy(:,:,:), kyz(:,:,:), kzz(:,:,:)
   character(len=*) :: filenm
 !
-  write(6,*) "Reading Kij..."
+  write(cocal_msg,'(2a)') 'Reading Kij from ', trim(filenm(index(filenm, '/', back=.true.)+1:))
+  call COCAL_ID_info(cocal_msg)
 ! --- Metric potentials.
   open(13,file=trim(filenm),status='old')
   read(13,'(5i5)')  nrtmp, nttmp, nptmp

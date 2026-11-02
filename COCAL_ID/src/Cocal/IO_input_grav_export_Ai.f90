@@ -1,12 +1,14 @@
 subroutine COCAL_ID_IO_input_grav_export_Ai(filenm,coc2cac_readformat,va,vaxd,vayd,vazd)
 
+use COCAL_ID_log
 use COCAL_ID_phys_constant, only : long
 implicit none
   integer :: ir, it, ip, nrtmp, nttmp, nptmp
   real(8), pointer :: va(:,:,:), vaxd(:,:,:), vayd(:,:,:), vazd(:,:,:)
   character(len=*) :: filenm,coc2cac_readformat
 !
-  write(6,*) "Reading va, vaxd, vayd, vazd..."
+  write(cocal_msg,'(5a)') 'Reading va, vaxd, vayd, vazd from ', trim(filenm(index(filenm, '/', back=.true.)+1:)), ' (', trim(coc2cac_readformat), ' format)'
+  call COCAL_ID_info(cocal_msg)
 ! --- EMF potentials.
   open(13,file=trim(filenm),status='old')
   read(13,'(5i5)') nrtmp, nttmp, nptmp
