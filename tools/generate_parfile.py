@@ -4,12 +4,16 @@
 import argparse
 from array import array as doubles
 from collections import namedtuple
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import struct
+import subprocess
+import sys
 
 # Shared thorn defaults. A configuration can supply its own active_thorns list.
 # Dependencies and the selected evolution thorns are resolved together.
@@ -338,6 +342,13 @@ def hydro_variables(thorn):
             f"{thorn}::failure_checker")
 
 
+# NSSurface search limit in stellar radii (capped short of the companion); used for the
+# grid clearance only: NSSurface limits its own search the same way.
+SURFACE_REACH = 2.0
+# NSSurface's default contour level, as a fraction of each star's initial peak density.
+NSSURFACE_FRACTION = 1e-4
+
+
 # Matter limits for every ID, scaled by the ID's peak rest-mass density: the atmosphere
 # far below any fluid, the ceiling well above a merger remnant or collapsing core
 # (BNS SP_K123.6: 7.3e-13 and 0.022, the validated 1e-12 and 0.02). Psi6threshold marks
@@ -375,6 +386,65 @@ def table_bounds(path):
         logrho, logtemp, ye = (table[name][()] for name in ("logrho", "logtemp", "ye"))
     return dict(rho=(10**logrho.min() * DENSITY_UNIT, 10**logrho.max() * DENSITY_UNIT),
                 T=(10**logtemp.min(), 10**logtemp.max()), Y_e=(ye.min(), ye.max()))
+
+
+def id_root(id_dir):
+    """The ID's own folder: the parent of COCAL's work_area_* export, else id_dir."""
+    return id_dir.parent if id_dir.name.startswith("work_area") else id_dir
+
+
+def export_dir(path):
+    """COCAL's export folder for either form of the ID path: the export itself
+    (work_area_*, or any folder holding .las files), or an ID folder holding one
+    work_area_* export."""
+    path = Path(path).expanduser()
+    if not path.is_dir() or any(path.glob("*.las")):
+        return path
+    areas = sorted(area for area in path.glob("work_area*") if area.is_dir())
+    if len(areas) > 1:
+        raise ValueError(f"{path} holds several exports; point id_dir at one of: "
+                         + ", ".join(area.name for area in areas))
+    return areas[0] if areas else path
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def grhayl_table(id_dir):
+    """<ID>/teos_evo/GRHayL.h5. When missing, make_grhayl_teos.py makes it from the hot
+    source table placed there (CompOSE eos.zip or eos/, or a hot HDF5 table) and
+    GRHayL.json records the source, tool and result."""
+    folder = id_root(id_dir) / "teos_evo"
+    table = folder / "GRHayL.h5"
+    if table.is_file():
+        return table
+    sources = [path for path in sorted(folder.iterdir()) if path.name in ("eos.zip", "eos")
+               or (path.suffix == ".h5" and path != table)] if folder.is_dir() else []
+    if len(sources) != 1:
+        found = ", ".join(path.name for path in sources) or "nothing"
+        raise ValueError(f"This ID has a tabulated EOS: put its hot source table (CompOSE eos.zip) "
+                         f"in {folder}, or set eos_table (found {found})")
+    source, tool = sources[0], Path(__file__).resolve().with_name("make_grhayl_teos.py")
+    partial = folder / "GRHayL.partial.h5"     # renamed only after a complete conversion
+    command = [sys.executable, str(tool), str(source), str(partial), "--force", "--json"]
+    print("Making", table, "from", source.name)
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        partial.unlink(missing_ok=True)
+        raise ValueError(f"make_grhayl_teos.py failed:\n{(result.stderr or result.stdout).strip()}")
+    os.replace(partial, table)
+    record = dict(source=source.name, source_sha256=sha256_file(source) if source.is_file() else None,
+                  table_sha256=sha256_file(table), tool=tool.name, tool_sha256=sha256_file(tool),
+                  command=" ".join([Path(command[0]).name, tool.name, source.name, table.name, "--force"]),
+                  created=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  summary=json.loads(result.stdout.replace(str(partial), str(table))))
+    table.with_suffix(".json").write_text(json.dumps(record, indent=2) + "\n")
+    return table
 
 
 def grhydro_parameters(data):
@@ -428,7 +498,12 @@ def variables(*rows):
     return '"\n  ' + '\n  '.join(rows) + '\n"'
 
 
-def resolve_grid(data, overrides, local):
+def default_dtfac(local):
+    """Courant factor of the profile (the grid sizes the hyperbolic-approach allowance with it)."""
+    return 0.25 if local else 0.4
+
+
+def resolve_grid(data, overrides, local, dtfac=None):
     """Build surface-sized stellar stacks and shared parents, then fit the domain.
 
     All widths are coordinate half-widths. Grid spacings double outward; box
@@ -445,10 +520,13 @@ def resolve_grid(data, overrides, local):
         "finest_dx": 0.5 if local else 0.125,
         "levels": default_levels,
         "domain": None,
-        "star_margin": 0.20,
+        # Surface allowance over the radius; None: 0.20, or 0.35 for wide (hyperbolic) approaches.
+        "star_margin": None,
         "star_padding": 0.0,
         "common_levels": None,
         "movement_cells": 2.0,
+        # Wide approaches: coordinate speed the finest box may lag by per coarse step.
+        "approach_speed": 0.35,
     }
     unknown = overrides.keys() - grid.keys()
     if unknown:
@@ -459,8 +537,10 @@ def resolve_grid(data, overrides, local):
     levels = grid["levels"]
     if type(levels) is not int or not 2 <= levels <= 10:
         raise ValueError("grid levels must be an integer in 2..10, including the base level")
-    for name in ("finest_dx", "movement_cells", "star_margin", "star_padding"):
+    for name in ("finest_dx", "movement_cells", "star_margin", "star_padding", "approach_speed"):
         value = grid[name]
+        if name == "star_margin" and value is None:
+            continue
         positive = name in ("finest_dx", "movement_cells")
         if (type(value) not in (int, float) or not math.isfinite(value)
                 or value < 0 or (positive and value == 0)):
@@ -481,12 +561,24 @@ def resolve_grid(data, overrides, local):
 
     # 2. Cover the surface allowance after tracking lag and centre rounding.
     # The local profile keeps a minimum half-width for the small fixtures.
+    # Wide (hyperbolic) approaches also cover what the stars travel in one coarse
+    # step, the tracking cadence (global reductions run once per coarse step), and
+    # a swelling star: on hyperbolic berfun (2026-11-15) the coordinate speed rose
+    # to 0.29, the box lagged its density peak by up to 3.5, and the 1% rho_max
+    # contour grew to 1.26 R, which a 0.20 R margin put across the finest edge.
+    # (Holding the 1e-4 envelope, 1.6 R, would cost ~5x the cells on every level.)
+    separation = abs(centers[1] - centers[0]) if bns else 0
+    wide = bns and separation > 8 * max(radii)
+    star_margin = grid["star_margin"] if grid["star_margin"] is not None else (0.35 if wide else 0.20)
+    grid["star_margin"] = star_margin
     tracking_margin = grid["movement_cells"] * dx if bns else 0.0
     rounding_margin = dx / 2 if bns else 0.0
+    coarse_step = (dtfac if dtfac is not None else default_dtfac(local)) * coarse_dx
+    approach_margin = grid["approach_speed"] * coarse_step if wide else 0.0
     fine = []
     for radius in radii:
-        allowance = max(grid["star_margin"] * radius, grid["star_padding"])
-        half_width = aligned(radius + allowance + tracking_margin + rounding_margin, dx)
+        allowance = max(star_margin * radius, grid["star_padding"])
+        half_width = aligned(radius + allowance + tracking_margin + rounding_margin + approach_margin, dx)
         fine.append(max(12 if local else 0, half_width))
 
     star_boxes = []
@@ -501,9 +593,6 @@ def resolve_grid(data, overrides, local):
     # 3. Use shared outer boxes once the stellar boxes substantially overlap.
     # Keep at least the finest level star-centred. The overlap must cover half
     # the smaller box's x-width; a mere first touch is a poor handoff to a cube.
-    separation = abs(centers[1] - centers[0]) if bns else 0
-    # Only for the diagnostic spheres, not the grid.
-    wide = bns and separation > 8 * max(radii)
     common_levels = grid["common_levels"]
     if common_levels is not None:
         if not bns or local:
@@ -582,14 +671,20 @@ def resolve_grid(data, overrides, local):
         )
 
     # 5. CoM and density searches must contain their star, but not its companion.
-    region = []
+    # NSSurface searches further: a heated or tidally stretched envelope outgrows the
+    # finest box (hyperbolic berfun's 1e-7 contour reached 9.7 of 9.75 by t = 256 and the
+    # finder failed), so its limit follows the star, SURFACE_REACH x R, short of the companion.
+    region, surface_reach = [], []
     for half_width, radius in zip(fine, radii):
         search_radius = half_width + 1
+        reach = SURFACE_REACH * radius
         if bns:
             search_radius = min(search_radius, separation / 2 - dx)
+            reach = min(reach, separation / 2 - dx)
         if search_radius <= radius:
             raise ValueError("Stellar diagnostic spheres must enclose their star without reaching the companion")
         region.append(search_radius)
+        surface_reach.append(max(search_radius, reach))
 
     grid.update(
         domain=list(domain),
@@ -600,6 +695,7 @@ def resolve_grid(data, overrides, local):
         star_boxes=star_boxes,
         common_boxes=common_boxes,
         tracking_radii=region,
+        surface_radii=surface_reach,
     )
     return grid
 
@@ -614,7 +710,7 @@ def settings(id_dir, overrides=None):
         "ecc_cor_velx": 0.0,
         "ecc_cor_velz": 0.0,
         "eos_table": None,
-        "surface_density": 1e-7,
+        "surface_fraction": None,  # NSSurface contour / initial peak density; None: NSSurface's 1e-4
         "grid": {},
         "run": {},
         "active_thorns": default_thorns,
@@ -701,9 +797,10 @@ def resolve_run(cfg, data, grid, active):
     # Carpet iterations include levels reserved for a later collapse trigger.
     sync_every = 2**(max_levels - 1)
     run = {
+        # Cluster runs stop on walltime (TerminationTrigger); neither limit binds there.
         "iterations": 8 if local else 100000000,
-        "final_time": 1000,
-        "dtfac": 0.25 if local else 0.4,
+        "final_time": 1000 if local else 1e9,
+        "dtfac": default_dtfac(local),
         # Output cadences in iterations; 1D/2D default to multiples of out_every, 3D is off.
         "out_every": sync_every,
         "out1d_every": None,
@@ -712,9 +809,9 @@ def resolve_run(cfg, data, grid, active):
         "nan_check_every": sync_every,
         "poison": local,
         "walltime_hours": 1 if local else 12,
-        "termination_margin_minutes": 5 if local or data["kind"] in ("bbh", "bbht") else 45,
-        "checkpoint_hours": -1 if local or data["kind"] in ("bbh", "bbht") else 3,
-        "checkpoint_on_terminate": not local and data["kind"] not in ("bbh", "bbht"),
+        "termination_margin_minutes": 5 if local else 45,
+        "checkpoint_hours": -1,  # checkpoints are costly: only on termination by default
+        "checkpoint_on_terminate": not local,
     }
     if cfg["run"].keys() - run.keys():
         raise ValueError("run accepts " + ", ".join(run))
@@ -722,7 +819,10 @@ def resolve_run(cfg, data, grid, active):
     every = run["out_every"]
     for name in ("out1d_every", "out2d_every"):
         if run[name] is None:
-            run[name] = every if local else 4 * every
+            # Wide (hyperbolic) IDs: 2D every coarse step, so movies resolve the approach and
+            # the stellar envelopes (berfun at 4x gave 16 frames by t = 400).
+            dense = name == "out2d_every" and grid.get("wide")
+            run[name] = every if local or dense else 4 * every
     for name in ("out_every", "out1d_every", "out2d_every", "out3d_every", "nan_check_every"):
         value = run[name]
         if value == -1 and name in ("out1d_every", "out2d_every", "out3d_every"):
@@ -763,13 +863,14 @@ def resolve_stellar(id_dir, overrides):
     cfg = settings(id_dir, overrides)
     data = CocalMetadata(cfg["id_dir"]).read()
     if data["EOS_type"] == "Tabulated" and cfg["eos_table"] is None:
-        raise ValueError("This ID has a tabulated EOS; set eos_table to the matching GRHayL HDF5 table")
+        cfg["eos_table"] = grhayl_table(cfg["id_dir"])
     if data["EOS_type"] == "Hybrid" and cfg["eos_table"] is not None:
         raise ValueError("eos_table applies only to tabulated EOS IDs")
     if data["kind"] != "bns" and (cfg["compact"] or cfg["xunit"] or has_bns_velocity(cfg)):
         raise ValueError("compact, xunit and eccentricity velocities apply to BNS only")
     requested, active = resolve_evolution(cfg, cfg["active_thorns"], data)
-    grid = resolve_grid(data, cfg["grid"], cfg["profile"] == "local")
+    local = cfg["profile"] == "local"
+    grid = resolve_grid(data, cfg["grid"], local, cfg["run"].get("dtfac", default_dtfac(local)))
     run = resolve_run(cfg, data, grid, active)
     return cfg, data, grid, run, requested, active
 
@@ -788,7 +889,8 @@ def resolve_black_holes(id_dir, overrides, disk):
         raise ValueError("Enable grid.track_horizons to configure CarpetTracker for BBH")
     requested, active = resolve_evolution(cfg, requested, data)
     levels = grid["levels"]
-    cfg["run"].setdefault("iterations", (1 if disk else 4) * 2**(levels - 1))
+    if cfg["profile"] == "local":  # smoke test: a few coarse steps
+        cfg["run"].setdefault("iterations", (1 if disk else 4) * 2**(levels - 1))
     run = resolve_run(cfg, data, grid, active)
     run.update(finest_dt=run["dtfac"] * grid["finest_dx"], coarse_dt=run["dtfac"] * grid["coarse_dx"],
                synchronized_steps=run["iterations"] / 2**(levels - 1))
@@ -825,11 +927,14 @@ class Setup:
         grid, data = self.grid, self.data
         self.radii = data["max_coordinate_star_radii"]
         self.region = grid["tracking_radii"]
-        cutoff = self.cfg["surface_density"]
-        atmosphere = matter_limits(data)["atmosphere"]
-        if not math.isfinite(cutoff) or cutoff <= atmosphere:
-            raise ValueError(f"surface_density must exceed the atmosphere density {atmosphere:g}")
+        fraction = self.cfg["surface_fraction"] or NSSURFACE_FRACTION
+        if not math.isfinite(fraction) or fraction <= 10 * ATMOSPHERE_FRACTION:
+            raise ValueError(f"surface_fraction must exceed 10x the atmosphere fraction {ATMOSPHERE_FRACTION:g}")
         self.native, self.failure = hydro_variables(self.hydro)
+        # Tabulated EOS: GRHayLHD evolves T and entropy; HydroBase holds them with Y_e. (eps is
+        # left to the scalars: rho and press fix it through the EOS, hybrid or tabulated.)
+        self.thermal = (["HydroBase::temperature HydroBase::Y_e HydroBase::entropy"]
+                        if data["EOS_type"] == "Tabulated" else [])
         if data["EOS_type"] == "Tabulated":
             self.table = table_bounds(self.cfg["eos_table"])
             for name, value in TABULATED_ATMOSPHERE.items():
@@ -919,8 +1024,10 @@ class Setup:
             if outer[1] >= min(domain) - 4 * grid["coarse_dx"]:
                 raise ValueError("BBHT extraction spheres need a larger outer domain")
         self.outer_spheres = outer
+        self.common_horizon_slot = 4
         self.surfaces = ([dict(name=f"BH{m + 1}", x=x, radius=None, enabled=True) for m, x in enumerate(self.centers)]
-                         + [dict(name=f"outer{s}", x=0, radius=radius, enabled=True) for s, radius in enumerate(outer)])
+                         + [dict(name=f"outer{s}", x=0, radius=radius, enabled=True) for s, radius in enumerate(outer)]
+                         + [dict(name="BH_common", x=0, radius=None, enabled="AHFinderDirect" in self.active)])
         # Common horizon after a merger, about the origin (centre of mass). Coordinate-separation
         # Peters time underestimates the merger (qc0: ~2 vs ~18), so searches start at a quarter
         # of it: early enough never to miss the merger, cheap until then.
@@ -960,8 +1067,6 @@ def termination_trigger(s):
     run = s.run
     limits = {"max_walltime": real(run["walltime_hours"]),
               "on_remaining_walltime": real(run["termination_margin_minutes"])}
-    if s.holes:
-        return limits
     return {**limits, "check_file_every": 256, "termination_file": '"TerminationTrigger.txt"',
             "termination_from_file": '"yes"', "create_termination_file": '"yes"'}
 
@@ -1025,18 +1130,29 @@ def carpet_regrid2(s):
     nesting = {"ensure_proper_nesting": "yes", "min_distance": MIN_DISTANCE,
                "freeze_unaligned_levels": "yes", "freeze_unaligned_parent_levels": "yes"}
     if s.holes:
-        amr = {"regrid_every": s.horizon_every if s.tracking else 0, "num_centres": 3 if s.disk else 2, **nesting}
+        remnant = s.tracking and "AHFinderDirect" in s.active
+        remnant_centre = (4 if s.disk else 3) if remnant else None
+        num_centres = (3 if s.disk else 2) + (1 if remnant else 0)
+        amr = {"regrid_every": s.horizon_every if s.tracking else 0, "num_centres": num_centres, **nesting}
         if s.tracking:
             amr["snap_to_coarse"] = "yes"
         for m, (x, boxes) in enumerate(zip(s.centers, grid["hole_boxes"]), 1):
-            amr.update({f"num_levels_{m}": grid["levels"], f"position_x_{m}": real(x)})
+            amr.update({f"num_levels_{m}": len(boxes) + 1, f"position_x_{m}": real(x)})
             amr.update({f"radius_{m}[{level}]": real(radius) for level, radius in enumerate(boxes, 1)})
             if s.tracking:
-                amr[f"movement_threshold_{m}"] = real(grid["movement_cells"] * grid["finest_dx"])
+                finest = grid["coarse_dx"] / 2**len(boxes)
+                amr[f"movement_threshold_{m}"] = real(grid["movement_cells"] * finest)
         if s.disk:
             amr["num_levels_3"] = grid["disk_levels"]
             amr.update({f"radius_3[{level}]": real(r) for level, (r, z) in enumerate(grid["disk_boxes"], 1)})
             amr.update({f"radius_z_3[{level}]": real(z) for level, (r, z) in enumerate(grid["disk_boxes"], 1)})
+        if remnant:
+            rboxes = grid["remnant_boxes"]
+            finest = grid["coarse_dx"] / 2**len(rboxes)
+            amr.update({f"num_levels_{remnant_centre}": len(rboxes) + 1, f"active_{remnant_centre}": "no",
+                        f"position_x_{remnant_centre}": 0,
+                        f"movement_threshold_{remnant_centre}": real(grid["movement_cells"] * finest)})
+            amr.update({f"radius_{remnant_centre}[{level}]": real(radius) for level, radius in enumerate(rboxes, 1)})
         return amr
     max_levels, collapse = s.run["max_levels"], s.run["collapse"]
     amr = {"regrid_every": "$track_every" if s.bns or collapse else 0, "num_centres": len(s.centers) + s.offset,
@@ -1060,8 +1176,14 @@ def carpet_regrid2(s):
 
 
 def carpet_tracker(s):
-    # The two hole boxes follow the horizons in surfaces 0 and 1.
-    return {"surface[0]": 0, "surface[1]": 1} if s.holes and s.tracking else {}
+    # The two hole boxes follow surfaces 0 and 1; once AHFinderDirect finds the
+    # common horizon (surface 4), CarpetTracker activates and steers the remnant stack.
+    if not (s.holes and s.tracking):
+        return {}
+    tracked = {"surface[0]": 0, "surface[1]": 1}
+    if "AHFinderDirect" in s.active:
+        tracked[f"surface[{3 if s.disk else 2}]"] = s.common_horizon_slot
+    return tracked
 
 
 def time(s):
@@ -1225,10 +1347,12 @@ def quasi_local_measures(s):
 def ns_surface(s):
     if s.holes:
         return {}
+    # Contour level, search limit and sampling are NSSurface's defaults.
     surface = {"compute_every": "$out_every"}
-    for slot, radius in zip(s.contour_slots, s.region):
-        surface.update({f"find_surface[{slot}]": "yes", f"rho_surface[{slot}]": real(s.cfg["surface_density"]),
-                        f"max_radius[{slot}]": real(radius)})
+    for slot in s.contour_slots:
+        surface[f"find_surface[{slot}]"] = "yes"
+        if s.cfg["surface_fraction"]:
+            surface[f"rho_surface_fraction[{slot}]"] = real(s.cfg["surface_fraction"])
     return surface
 
 
@@ -1253,6 +1377,9 @@ def ahfinder_direct(s):
                        f"initial_guess__coord_sphere__x_center[{m}]": real(x),
                        f"initial_guess__coord_sphere__radius[{m}]": real(1.1 * r),
                        f"max_allowable_horizon_radius[{m}]": real(4 * r),
+                       # Keep the last shape when a search fails: after merger the moved origin
+                       # leaves the initial guess sphere, which AHFinderDirect treats as fatal.
+                       f"reset_horizon_after_not_finding[{m}]": "no",
                        f"which_surface_to_store_info[{m}]": m - 1})
         # The common horizon: guess sphere twice the summed individual guesses, as in the
         # ET qc0 parfiles, searched once per coarse step after s.common_after.
@@ -1261,7 +1388,8 @@ def ahfinder_direct(s):
                    "find_after_individual_time[3]": real(s.common_after),
                    "find_every_individual[3]": run["track_every"] if s.tracking else run["out_every"],
                    "initial_guess__coord_sphere__radius[3]": real(2 * 1.1 * sum(radii)),
-                   "max_allowable_horizon_radius[3]": real(2 * (sum(radii) + separation))})
+                   "max_allowable_horizon_radius[3]": real(2 * (sum(radii) + separation)),
+                   "which_surface_to_store_info[3]": s.common_horizon_slot})
         return ah
     return {"N_horizons": 1, "find_every": "$track_every*4",  # a forming horizon, every 4 coarse steps
             "output_h_every": horizon_shape_every(s.run, 4 * s.run["track_every"]), **common,
@@ -1276,10 +1404,10 @@ def ahfinder_direct(s):
 def reduce_loc_tracker(s):
     if s.holes:
         return {}
-    tracker = {"num_tracked_vars": len(s.centers), "compute_every": "$track_every"}
-    for star, (x, radius) in enumerate(zip(s.centers, s.region)):
-        tracker.update({f"tracked_var[{star}]": '"HydroBase::rho"', f"selection_region[{star}]": '"follow_previous"',
-                        f"target_x0[{star}]": real(x), f"target_radius[{star}]": real(radius)})
+    # Seeded at the initial-data centres, so slot n is star n; no search radius needed.
+    tracker = {"compute_every": "$track_every"}
+    for star, x in enumerate(s.centers):
+        tracker.update({f"tracked_var[{star}]": '"HydroBase::rho"', f"target_x0[{star}]": real(x)})
     return tracker
 
 
@@ -1329,22 +1457,30 @@ def volume_integrals_vacuum(s):
     if s.holes:
         data, outer = s.data, s.outer_spheres[0]
         # Constraints and volume inside outer sphere 0, then outside each hole's
-        # fill (reusing the integrands), then ADM mass and J and the constraints.
-        vacuum.update(NumIntegrals=9, VolIntegral_out_every=s.run["out_every"])
+        # fill (reusing the integrands), then finite-sphere and full-grid ADM mass, J, and P.
+        vacuum.update(NumIntegrals=12, VolIntegral_out_every=s.run["out_every"])
+        labels = {}
         for slot, kind in [(1, "H_M_CnstraintsL2"), (2, "usepreviousintegrands"), (3, "usepreviousintegrands"),
                            (4, "one"), (5, "usepreviousintegrands"), (6, "usepreviousintegrands"),
-                           (7, "ADM_Mass"), (8, "ADM_Angular_Momentum"), (9, "H_M_CnstraintsL2")]:
+                           (7, "ADM_Mass"), (8, "ADM_Angular_Momentum"), (9, "ADM_Momentum"),
+                           (10, "ADM_Mass"), (11, "ADM_Angular_Momentum"), (12, "ADM_Momentum")]:
             vacuum[f"Integration_quantity_keyword[{slot}]"] = quoted(kind)
             if slot in (1, 4, 7, 8, 9):
                 vacuum[f"volintegral_inside_sphere__radius[{slot}]"] = real(outer)
+                labels[slot] = f"{kind}, r={outer:g}"
+            elif slot in (10, 11, 12):
+                vacuum[f"volintegral_inside_sphere__radius[{slot}]"] = real(-1.0)
+                labels[slot] = f"{kind}, Whole domain"
             if slot in (2, 3, 5, 6):
                 hole = 0 if slot in (2, 5) else 1
+                rexc = max(.45, 3 * data["bh_excision_radii"][hole])
                 vacuum[f"volintegral_usepreviousintegrands_num_integrands[{slot}]"] = 4 if slot < 4 else 1
                 vacuum[f"volintegral_sphere__center_x_initial[{slot}]"] = real(s.centers[hole])
-                vacuum[f"volintegral_outside_sphere__radius[{slot}]"] = real(max(.45, 3 * data["bh_excision_radii"][hole]))
+                vacuum[f"volintegral_outside_sphere__radius[{slot}]"] = real(rexc)
                 if s.tracking:
                     vacuum[f"volintegral_sphere__tracks__amr_centre[{slot}]"] = hole
-        return vacuum
+                labels[slot] = f"{'H_M_CnstraintsL2' if slot < 4 else 'volume'} excising BH{hole + 1} (r>{rexc:g})"
+        return Block(vacuum, labels=labels)
     vacuum.update(NumIntegrals=len(s.vacuum_integrals), VolIntegral_out_every="$out_every")
     labels = {}
     for integral in s.vacuum_integrals:
@@ -1365,10 +1501,16 @@ def volume_integrals_vacuum(s):
 PSI4 = '"WeylScal4::Psi4r{sw=-2 cmplx=\'WeylScal4::Psi4i\' name=\'psi4\'}"'
 
 
+def weyl_scal4(s):
+    return {"fd_order": '"4th"'}
+
+
 def multipole(s):
     if s.holes:
-        return {"nradii": 1, "radius[0]": real(s.outer_spheres[0]), "out_every": s.run["out_every"], "l_max": 4,
-                "ntheta": 32, "nphi": 64, "output_ascii": "yes", "output_hdf5": "no", "variables": PSI4}
+        return {"nradii": len(s.outer_spheres),
+                **{f"radius[{slot}]": real(radius) for slot, radius in enumerate(s.outer_spheres)},
+                "out_every": s.run["out_every"], "l_max": 4,
+                "ntheta": 120, "nphi": 240, "output_ascii": "yes", "output_hdf5": "no", "variables": PSI4}
     radii = [radius for radius in s.global_radii if radius is not None]
     return {"out_dir": '"./data/Multipole"', "l_max": 4, "nphi": 240, "ntheta": 120, "out_every": "$out_every",
             "output_ascii": "yes", "output_hdf5": "yes", "variables": PSI4,
@@ -1398,8 +1540,11 @@ ADM_OUTPUT = "ADMBase::metric ADMBase::curv ADMBase::lapse ADMBase::shift"
 
 def carpet_io_basic(s):
     if s.holes:
-        return {"outInfo_every": s.run["out_every"], "outInfo_reductions": '"minimum maximum"',
-                "outInfo_vars": '"ADMBase::alp"'}
+        info = ["Carpet::physical_time_per_hour", "ADMBase::alp{reductions='minimum maximum'}"]
+        if s.disk:
+            info.append("HydroBase::rho{reductions='maximum'}")
+        info.append(s.constraint_vars[0] + "{reductions='maximum'}")
+        return {"outInfo_every": s.run["out_every"], "outInfo_vars": '"' + " ".join(info) + '"'}
     return {"outInfo_every": "$out_every",
             "outInfo_vars": ('"Carpet::physical_time_per_hour HydroBase::rho{reductions=\'maximum\'} '
                              + s.constraint_vars[0] + '{reductions=\'maximum\'}"')}
@@ -1413,7 +1558,7 @@ def carpet_io_scalar(s):
     return {"outScalar_every": "$out_every", **files,
             "outScalar_reductions": '"norm1 norm2 norm_inf sum maximum minimum"',
             "outScalar_vars": variables("HydroBase::rho HydroBase::press HydroBase::vel HydroBase::eps",
-                                        "ADMBase::lapse ADMBase::shift", s.constraints,
+                                        *s.thermal, "ADMBase::lapse ADMBase::shift", s.constraints,
                                         " ".join(filter(None, (s.failure, "Carpet::timing{reductions='average'}"))))}
 
 
@@ -1440,12 +1585,12 @@ def carpet_io_ascii(s):
         scalars += ["SphericalSurface::sf_active", "SphericalSurface::sf_valid", "SphericalSurface::sf_origin",
                     "SphericalSurface::sf_info", "SphericalSurface::sf_coordinate_descriptors"]
     if "NSSurface" in active:
-        scalars.append("NSSurface::info_valid")
+        scalars += ["NSSurface::info_valid", "NSSurface::search_info"]
     return {"out0D_every": "$out_every", "out0D_vars": variables(*scalars), "out1D_every": "$out_every1d",
             "one_file_per_group": "yes", "output_symmetry_points": "no",
             "out1D_vars": '"\n' + "".join(f" {name}\n" for name in (
-                "HydroBase::rho", "HydroBase::vel", "HydroBase::press", "ADMBase::lapse", "ADMBase::metric",
-                "ADMBase::curv", *s.constraint_vars[:2])) + '"',
+                "HydroBase::rho", "HydroBase::vel", "HydroBase::press", *s.thermal,
+                "ADMBase::lapse", "ADMBase::metric", "ADMBase::curv", *s.constraint_vars[:2])) + '"',
             "out2D_every": "$out_every" if "NSSurface" in active else -1, "out2D_vars": shape_output(s)}
 
 
@@ -1458,11 +1603,14 @@ def carpet_io_hdf5(s):
     checkpoint = yes_no(run["checkpoint_hours"] > 0 or run["checkpoint_on_terminate"])
     if s.holes:
         matter = s.matter_outputs
-        return {"out2D_every": run["out2d_every"], "out2D_vars": variables("ADMBase::lapse", s.constraints, *matter),
+        psi4 = ["WeylScal4::Psi4r"] if "WeylScal4" in s.active else []
+        return {"out2D_every": run["out2d_every"],
+                "out2D_vars": variables("ADMBase::lapse", s.constraints, *psi4, *matter),
                 "out3D_every": run["out3d_every"], "out3D_vars": variables("ADMBase::lapse ADMBase::metric", *matter[:1]),
                 "checkpoint": checkpoint}
     return {"checkpoint": checkpoint, "out2D_every": "$out_every2d",
-            "out2D_vars": variables("HydroBase::rho HydroBase::vel HydroBase::press",
+            # rho and press fix eps through the EOS; tabulated runs add T, Y_e and entropy.
+            "out2D_vars": variables("HydroBase::rho HydroBase::vel HydroBase::press", *s.thermal,
                                     "ADMBase::lapse ADMBase::shift ADMBase::metric", s.constraints),
             "out3D_every": "$out_every3d", "out3D_vars": '"\n HydroBase::rho\n ADMBase::lapse\n "',
             "out_vars": shape_output(s), "out_every": "$out_every", "output_buffer_points": "no"}
@@ -1508,7 +1656,7 @@ BLOCKS = {
     "SphericalSurface": spherical_surface, "QuasiLocalMeasures": quasi_local_measures, "NSSurface": ns_surface,
     "AHFinderDirect": ahfinder_direct, "ReduceLocTracker": reduce_loc_tracker,
     "VolumeIntegrals_GRMHD": volume_integrals_grmhd, "VolumeIntegrals_vacuum": volume_integrals_vacuum,
-    "Multipole": multipole, "NaNChecker": nan_checker,
+    "WeylScal4": weyl_scal4, "Multipole": multipole, "NaNChecker": nan_checker,
     "CarpetIOBasic": carpet_io_basic, "CarpetIOScalar": carpet_io_scalar, "CarpetIOASCII": carpet_io_ascii,
     "CarpetIOHDF5": carpet_io_hdf5, "IOUtil": io_util, "Trigger": trigger, "SystemTopology": system_topology,
 }
@@ -1591,7 +1739,7 @@ def render_parfile(blocks, active, macros, title, profile):
 
 def generate(id_dir, overrides=None):
     """Read the ID, resolve the setup, assemble thorn blocks, and record provenance."""
-    directory = Path(id_dir).expanduser()
+    id_dir = directory = export_dir(id_dir)
     if (directory / "bhtpar.dat").is_file():
         raise ValueError("BHT uses the dedicated par/bht recipes; this generator supports RNS/BNS/BBH/BBHT")
     if (directory / "bbhgrids_3D_mpt1.las").is_file():
@@ -1623,12 +1771,13 @@ def generate(id_dir, overrides=None):
         tracking = s.tracking
         metadata.update(
             common_horizon_after=s.common_after,
+            common_horizon_surface_slot=s.common_horizon_slot if "AHFinderDirect" in active else None,
             tracking=dict(enabled=tracking, every=s.find_every,
                           movement_threshold=grid["movement_cells"] * grid["finest_dx"] if tracking else None),
             outer_qlm_radii=s.outer_spheres, exterior_constraint_slots=[1, 2, 3], exterior_volume_slots=[4, 5, 6])
     else:
         metadata.update(
-            surface_density=cfg["surface_density"], compact=cfg["compact"], xunit=cfg["xunit"],
+            surface_fraction=cfg["surface_fraction"] or NSSURFACE_FRACTION, compact=cfg["compact"], xunit=cfg["xunit"],
             ecc_cor_velx=cfg["ecc_cor_velx"], ecc_cor_velz=cfg["ecc_cor_velz"],
             eos_table=str(cfg["eos_table"]) if cfg["eos_table"] else None,
             fine_box_radii=grid["fine_box_radii"],
@@ -1715,6 +1864,22 @@ class CocalMetadata:
         words = lines[0].split() if lines else []
         return len(words) == 1 and words[0].isdigit() and int(words[0]) == len(lines) - 1 > 1
 
+    def _bns_peak_density(self, phy, eos):
+        """rho_max, else rho_c, else the density where p/rho = q_c on the piecewise
+        polytrope: some exports (the wide hyperbolic ones) write zero densities."""
+        for key in ("rho_max", "rho_c"):
+            if max(phy.get(key, [0])) > 0:
+                return max(phy[key])
+        q = max(phy.get("q_c", [0]))
+        if eos["EOS_type"] != "Hybrid" or not q > 0:
+            return 0.0
+        k, gammas, bounds = eos["EOS_k0"], eos["EOS_gamma"], eos["EOS_boundaries"]
+        for piece, gamma in enumerate(gammas):
+            rho = (q / k) ** (1 / (gamma - 1))
+            if piece == len(bounds) or rho <= bounds[piece]:
+                return rho
+            k *= bounds[piece] ** (gamma - gammas[piece + 1])
+
     def _rns_peak_density(self, directory):
         """rho_max (off-centre peaks) or else rho_c, in G = c = Msol = 1 units."""
         path = next((directory / name for name in ("rnsphyseq.dat", "rnsphyseq_v1.dat")
@@ -1754,7 +1919,7 @@ class CocalMetadata:
             for line in (directory / "bnsphyseq.dat").read_text().splitlines():
                 if "=" in line:
                     key, value = line.split("=", 1)
-                    if key.strip() in ("R0", "d*R0", "restmass", "admmass_asymp", "rho_max"):
+                    if key.strip() in ("R0", "d*R0", "restmass", "admmass_asymp", "rho_max", "rho_c", "q_c"):
                         phy[key.strip()] = self._numbers(value.split("nc:", 1)[0])
             radii, scales, distances = [], [], []
             for patch in (1, 2):
@@ -1783,7 +1948,7 @@ class CocalMetadata:
             centers = [-distances[0] * scales[0], distances[1] * scales[1]]
             metadata = dict(kind="bns", centers=centers, max_coordinate_star_radii=radii,
                             source_adm_mass=phy["admmass_asymp"][0],
-                            source_rest_masses=phy["restmass"], peak_density=max(phy["rho_max"]))
+                            source_rest_masses=phy["restmass"], peak_density=self._bns_peak_density(phy, eos))
         elif (directory / "rnsflu_3D.las").exists():
             if any(directory.glob("rnsEMF*.las")) or (directory / "rns4ve_3D.las").exists():
                 raise ValueError("This generator supports unmagnetized RNS/BNS only")
@@ -1921,7 +2086,7 @@ def read_bbht_metadata(directory):
 
 
 def resolve_bbh_grid(data, overrides, local):
-    """Two equal-size stacks in the saved physical coordinates.
+    """One stack per hole in the saved physical coordinates, each sized to its hole.
 
     Profiles refine each hole while retaining the same coarse spacing. Carpet
     constructs the union and adds the RK buffers and proper-nesting support.
@@ -1946,25 +2111,56 @@ def resolve_bbh_grid(data, overrides, local):
     # Round the outer domain outward to whole coarse cells, recording the result.
     domain = [math.ceil(x/grid['coarse_dx']) * grid['coarse_dx'] for x in domain]
     grid['domain'] = domain
-    fine = [math.ceil(max(1.8*r, 12*dx)/(2*dx)) * 2*dx for r in data['bh_excision_radii']]
-    clearance = (4 + grid['movement_cells']) * dx if grid['track_horizons'] else 4*dx
-    if grid['track_horizons']:
-        fine = [max(width, math.ceil((r+clearance)/(2*dx))*2*dx)
-                for width,r in zip(fine,data['bh_excision_radii'])]
+    radii = data['bh_excision_radii']
     if grid['fine_box_radius'] is not None:
+        # One explicit finest box for both holes, both on the finest level.
+        clearance = (4 + grid['movement_cells']) * dx if grid['track_horizons'] else 4*dx
         radius = grid['fine_box_radius']
-        if not math.isfinite(radius) or radius < max(data['bh_excision_radii']) + clearance:
+        if not math.isfinite(radius) or radius < max(radii) + clearance:
             raise ValueError('fine_box_radius must enclose both inner spheres plus stencil and movement clearance')
-        fine = [math.ceil(radius/(2*dx)) * 2*dx] * 2
-    # Equal-sized stacks avoid thin slivers in Carpet's box union/granulation
-    # for unequal holes. Physical centres and source radii remain independent.
-    fine = [max(fine)] * 2
-    boxes = [[r*2**(levels-2-l) for l in range(levels-1)] for r in fine]
-    extent = [max(abs(x)+b[0] for x,b in zip(data['centers'],boxes)),
-              max(b[0] for b in boxes), max(b[0] for b in boxes)]
+        fine, hole_levels = [math.ceil(radius/(2*dx)) * 2*dx] * 2, [levels] * 2
+    else:
+        # Each hole gets at least the smallest hole's cells per radius (finest_dx sets it):
+        # a hole twice as large stops one level earlier, and its stack is sized at its own
+        # finest spacing. Equal holes keep identical stacks.
+        hole_levels = [levels - max(0, math.floor(math.log2(r/min(radii)) + 1e-9)) for r in radii]
+        fine = []
+        for r, n in zip(radii, hole_levels):
+            h = dx * 2**(levels-n)
+            width = math.ceil(max(1.8*r, 12*h)/(2*h)) * 2*h
+            if grid['track_horizons']:
+                width = max(width, math.ceil((r + (4+grid['movement_cells'])*h)/(2*h))*2*h)
+            fine.append(width)
+    boxes = [[r*2**(n-2-l) for l in range(n-1)] for r, n in zip(fine, hole_levels)]
+    # Where the two stacks share a level and their boxes (with Carpet's ~14 buffer/nesting
+    # cells) touch, both take the larger radius: equal boxes avoid thin slivers in Carpet's
+    # union and granulation. Separate boxes keep their own size.
+    separation = abs(data['centers'][1] - data['centers'][0])
+    for l in range(min(hole_levels) - 1):
+        h = grid['coarse_dx'] / 2**(l+1)
+        if boxes[0][l] + boxes[1][l] + 2*14*h >= separation:
+            boxes[0][l] = boxes[1][l] = max(boxes[0][l], boxes[1][l])
+    fine = [stack[-1] for stack in boxes]
+    remnant_boxes = None
+    if grid['track_horizons']:
+        # Dormant post-merger stack: sized to the summed inner radii at the larger
+        # hole's spacing so the common horizon stays inside its finest box and
+        # follows recoil kicks once AHFinderDirect finds AH3.
+        n_rem = levels if grid['fine_box_radius'] is not None else min(hole_levels)
+        h_rem = dx * 2**(levels - n_rem)
+        r_rem = sum(radii)
+        w_rem = math.ceil(max(1.8 * r_rem, 12 * h_rem,
+                              r_rem + (4 + grid['movement_cells']) * h_rem) / (2 * h_rem)) * 2 * h_rem
+        if grid['fine_box_radius'] is not None:
+            w_rem = max(w_rem, fine[0])
+        remnant_boxes = [w_rem * 2**(n_rem - 2 - l) for l in range(n_rem - 1)]
+    yz_stacks = [*boxes, *([remnant_boxes] if remnant_boxes else [])]
+    extent = [max([*(abs(x)+b[0] for x,b in zip(data['centers'],boxes)),
+                   *(remnant_boxes[:1] if remnant_boxes else [])]),
+              max(b[0] for b in yz_stacks), max(b[0] for b in yz_stacks)]
     if any(e+4*grid['coarse_dx'] >= width for e,width in zip(extent,domain)):
         raise ValueError('BBH boxes need more outer-domain clearance')
-    grid.update(hole_boxes=boxes, fine_box_radii=fine)
+    grid.update(hole_boxes=boxes, fine_box_radii=fine, hole_levels=hole_levels, remnant_boxes=remnant_boxes)
     return grid
 
 
@@ -1975,7 +2171,12 @@ def resolve_bbht_grid(data, overrides, local):
     the disk's inner radius at every orbital phase (box corners included), so no
     hole-box regrid or buffer zone touches the disk: every coarser hole box
     regridding through the disk lost rest mass (jobs 21641319-21709407). That
-    level's boxes are shrunk to fit when the next finer level still nests."""
+    level's boxes are shrunk to fit, and finer boxes shrink with it to keep
+    nesting, before the static stack is made one level deeper (about 8x the
+    cost per level). A shrunk box edge stays at least as well resolved, in
+    parent cells per distance from the hole, as the smallest hole on the finest
+    level (r_edge/dx_parent >= r_hole/dx_finest), so it adds no truncation
+    error beyond what the horizon already has."""
     options = dict(overrides)
     disk_levels = options.pop('disk_levels', None)
     disk_radius = options.pop('disk_radius', 1.15 * data['disk_outer_radius'])
@@ -1988,16 +2189,40 @@ def resolve_bbht_grid(data, overrides, local):
         overhang = lambda level: 14*grid['coarse_dx']/2**level
         offset = max(abs(x) for x in data['centers'])
         boxes = grid['hole_boxes']
-        for level in range(1, grid['levels']):
-            dx = grid['coarse_dx']/2**level
+        levels, spacing = grid['levels'], lambda level: grid['coarse_dx']/2**level
+        cells_per_radius = min(data['bh_excision_radii'])/grid['finest_dx']
+        # Down to whole cell pairs; the tolerance keeps exact multiples from rounding down.
+        snap = lambda radius, dx: math.floor(radius/(2*dx) + 1e-9) * 2*dx
+        def shrunk(stack, level):
+            dx = spacing(level)
             # In-plane box corner after a quarter orbit, two parent cells clear of the edge.
             fits = (data['disk_inner_radius'] - 4*dx - offset)/math.sqrt(2) - overhang(level)
-            fits = math.floor(fits/(2*dx)) * 2*dx
-            finer = (boxes[0][level] + overhang(level+1) + MIN_DISTANCE*dx
-                     if level < grid['levels']-1 else 0.)
-            if boxes[0][level-1] <= fits or finer <= fits:
-                for stack in boxes:
-                    stack[level-1] = min(stack[level-1], fits)
+            radii = stack[:level-1] + [min(stack[level-1], snap(fits, dx))]
+            # Below a shrunk box, the next finer one must nest in it (as in the unshrunk stack,
+            # Carpet's proper nesting handles boxes whose parent kept its size).
+            for finer in range(level+1, len(stack)+1):
+                if radii[-1] == stack[finer-2]:
+                    radii += stack[finer-1:]
+                    break
+                nest = radii[-1] - overhang(finer) - MIN_DISTANCE*spacing(finer-1)
+                radii.append(min(stack[finer-1], snap(nest, spacing(finer))))
+            # The finest box keeps its size; shrunk edges stay resolved as well as the smallest hole.
+            ok = radii[-1] == stack[-1] and all(radius == old or radius >= cells_per_radius*spacing(l-1)
+                                                for l, (radius, old) in enumerate(zip(radii, stack), 1))
+            return radii if ok else None
+        for level in range(1, min(len(stack) for stack in boxes) + 1):
+            stacks = [shrunk(stack, level) for stack in boxes]
+            if all(stacks):
+                # Shared levels where both boxes were equal stay equal (no slivers).
+                for l in range(min(map(len, stacks))):
+                    if boxes[0][l] == boxes[1][l]:
+                        stacks[0][l] = stacks[1][l] = max(stacks[0][l], stacks[1][l])
+                for stack, radii in zip(boxes, stacks):
+                    stack[:] = radii
+                if grid['remnant_boxes'] and len(grid['remnant_boxes']) >= level:
+                    rstack = shrunk(grid['remnant_boxes'], level)
+                    if rstack:
+                        grid['remnant_boxes'][:] = rstack
                 disk_levels = level
                 break
         else:
@@ -2042,7 +2267,7 @@ def main():
         id_dir, overrides, index = select_config(args.target)
         text, metadata = generate(id_dir, overrides)
         metadata["config_index"] = index
-        output_name = metadata["config_name"] or Path(metadata["id"]).name
+        output_name = metadata["config_name"] or id_root(Path(metadata["id"])).name
         output = Path.cwd() / (output_name + ".par")
         for path in (output, output.with_suffix(".json")):
             if path.exists() and not args.force:
@@ -2053,7 +2278,7 @@ def main():
         raise SystemExit(f"Cannot generate parfile: {error}") from None
     print(output)
     if index is not None:
-        print(f'Configuration {index}: {metadata["config_name"] or Path(metadata["id"]).name}')
+        print(f'Configuration {index}: {output_name}')
     if metadata["added_thorns"]:
         print(f'Thorns: {len(metadata["active_thorns"])} active, '
               f'{len(metadata["added_thorns"])} dependencies added (listed in JSON)')
